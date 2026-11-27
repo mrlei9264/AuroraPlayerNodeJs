@@ -26,6 +26,16 @@
   --glass-depth: 0 14px 45px color-mix(in srgb, var(--prism-shadow-color) 38%, transparent), inset 0 1px 0 #f4ffff81, inset 0 -2px 3px color-mix(in srgb, var(--accent-end) 29%, transparent), inset 1px 0 3px #e2faff48;
 }
 
+:root:where([data-accent-theme='starlight']) {
+  --prism-wallpaper:
+    radial-gradient(ellipse at 82% 78%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 53%),
+    radial-gradient(ellipse at 12% 3%, var(--bg3), transparent 47%),
+    linear-gradient(155deg, var(--bg0) 26%, var(--bg1) 78%, var(--bg2));
+  --prism-ribbons:
+    radial-gradient(ellipse at 60% 176%, transparent 58%, color-mix(in srgb, var(--accent) 10%, transparent) 61%, color-mix(in srgb, var(--accent) 29%, transparent) 63%, transparent 68%),
+    radial-gradient(ellipse at 13% -75%, transparent 61%, color-mix(in srgb, var(--accent-end) 15%, transparent) 64%, transparent 67%);
+}
+
 :root.custom-background {
   --prism-wallpaper:
     linear-gradient(145deg, color-mix(in srgb, var(--bg0) 52%, transparent), color-mix(in srgb, var(--bg2) 43%, transparent)),

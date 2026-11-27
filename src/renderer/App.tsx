@@ -163,7 +163,12 @@ function ShellInner() {
         {settings == null
           ? <div className="startup-animation" aria-hidden="true" />
           : settings.startupAnimationEnabled
-            ? <StartupAnimation ready={booted} reducedMotion={settings.reducedMotion} />
+            ? <StartupAnimation
+                ready={booted}
+                reducedMotion={settings.reducedMotion}
+                fontFamily={settings.fontFamily}
+                fontSize={settings.fontSize}
+              />
             : null}
         <AnimatePresence initial={false}>
           {!isPlayer && <WindowChrome key="window-chrome" />}

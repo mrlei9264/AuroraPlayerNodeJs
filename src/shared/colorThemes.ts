@@ -1,4 +1,4 @@
-export type ColorThemeId = 'liquid-glass' | 'twilight'
+export type ColorThemeId = 'liquid-glass' | 'twilight' | 'starlight'
 
 export interface ColorThemeDefinition {
   /** Persisted preference key, independent of the order in the picker. */
@@ -14,6 +14,27 @@ export interface ColorThemeDefinition {
     bg0: string; bg1: string; bg2: string; bg3: string
     fg0: string; fg1: string; fg2: string; fg3: string
   }
+}
+
+export const STARLIGHT_THEME: ColorThemeDefinition = {
+  index: 13,
+  id: 'starlight',
+  name: 'Starlight',
+  nameZh: '星辉蓝',
+  isLight: false,
+  windowBackground: '#05070E',
+  start: '#82A5FF',
+  end: '#EEE7DE',
+  palette: {
+    bg0: '#05070E',
+    bg1: '#0B1224',
+    bg2: '#111C35',
+    bg3: '#1A2A50',
+    fg0: '#EAF0FC',
+    fg1: '#CCD8EF',
+    fg2: '#AEBED9',
+    fg3: '#899BB8',
+  },
 }
 
 export const COLOR_THEMES: readonly ColorThemeDefinition[] = [
@@ -57,6 +78,7 @@ export const COLOR_THEMES: readonly ColorThemeDefinition[] = [
       fg3: '#DEC4EC',
     },
   },
+  STARLIGHT_THEME,
 ]
 
 export function normalizeColorThemeIndex(value: unknown): number {

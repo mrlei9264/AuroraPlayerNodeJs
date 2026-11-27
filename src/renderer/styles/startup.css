@@ -1,171 +1,83 @@
-.startup-animation {
-  --startup-duration: 2200ms;
+.startup-animation,
+.startup-sequence {
   position: fixed;
   z-index: 10000;
   inset: 0;
+}
+
+.startup-animation {
+  background: var(--bg0);
+}
+
+.startup-sequence {
+  display: grid;
+  place-items: center;
   isolation: isolate;
   overflow: hidden;
-  color: var(--fg0);
-  background: var(--bg0);
   cursor: default;
-  opacity: 1;
-  transition: opacity var(--startup-exit-duration, 260ms) ease-out;
+  transition: opacity var(--startup-exit-duration) ease-out;
 }
 
-.startup-animation.is-leaving {
-  opacity: 0;
-  pointer-events: none;
-}
-
-/* One quiet pool of light anchors both the typography and the emblem. */
-.startup-atmosphere {
+.startup-backdrop,
+.startup-scene {
   position: absolute;
   inset: 0;
-  background: radial-gradient(ellipse 38% 46% at 50% 48%, rgba(72, 122, 151, .12), transparent 100%);
-  animation: startup-atmosphere var(--startup-duration) ease-out both;
 }
 
-.startup-title {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: .19em;
-  padding-left: .19em;
-  font-family: var(--font-aurora);
-  font-size: clamp(30px, 4.2vw, 54px);
-  font-weight: 500;
-  line-height: 1;
-  animation: startup-title-resolve var(--startup-duration) cubic-bezier(.22, 1, .36, 1) both;
+.startup-backdrop {
+  background-color: #000;
 }
 
-.startup-title > span {
-  display: inline-block;
-  animation: startup-letter 460ms cubic-bezier(.22, 1, .36, 1) calc(var(--letter-index) * 32ms) both;
+.startup-sequence.is-static .startup-backdrop {
+  background-color: var(--bg0);
 }
 
-.startup-brand {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 26px;
-  transform: translate(-50%, -44%);
-}
-
-.startup-emblem {
-  position: relative;
-  width: clamp(144px, 18vw, 200px);
-  aspect-ratio: 1;
-  animation: startup-emblem var(--startup-duration) linear both;
-}
-
-.startup-logo {
+.startup-scene {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  animation: startup-material var(--startup-duration) ease-out both;
 }
 
-/* The reflection follows the actual icon silhouette, with no floating light streak. */
-.startup-sheen {
-  position: absolute;
-  inset: 0;
-  mask-image: var(--startup-icon);
-  mask-size: contain;
-  mask-position: center;
-  mask-repeat: no-repeat;
-  background: linear-gradient(115deg, transparent 40%, rgba(234, 248, 255, .08) 46%, rgba(234, 248, 255, .32) 50%, rgba(234, 248, 255, .08) 54%, transparent 60%);
-  background-size: 300% 100%;
-  background-repeat: no-repeat;
+.startup-static-logo {
+  position: relative;
+  width: clamp(100px, 20vmin, 176px);
+  height: auto;
+}
+
+.startup-sequence.is-fading,
+.startup-sequence.is-handing-off {
   pointer-events: none;
-  animation: startup-sheen var(--startup-duration) cubic-bezier(.25, .1, .25, 1) both;
 }
 
-.startup-wordmark {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 9px;
-  font-family: var(--font-aurora);
-  line-height: 1;
-  white-space: nowrap;
-  animation: startup-wordmark var(--startup-duration) cubic-bezier(.22, 1, .36, 1) both;
+.startup-sequence.is-fading {
+  opacity: 0;
 }
 
-.startup-wordmark strong {
-  padding-left: .22em;
-  font-size: 22px;
-  font-weight: 500;
-  letter-spacing: .22em;
+.startup-sequence.is-handing-off .startup-backdrop {
+  animation: startup-backdrop-fade var(--startup-exit-duration) ease-out both;
 }
 
-.startup-wordmark span {
-  padding-left: .34em;
-  color: #8b99aa;
-  font-size: 10px;
-  font-weight: 450;
-  letter-spacing: .34em;
+.startup-sequence.is-handing-off .startup-scene {
+  animation: startup-logo-dissolve var(--startup-exit-duration) cubic-bezier(.24, .08, .34, 1) both;
 }
 
-@keyframes startup-letter {
-  from { opacity: 0; transform: translateY(7px); }
+.startup-sequence.is-handing-off ~ .shell :is(.prism-home-feature, .prism-recent) {
+  animation: startup-home-enter 580ms cubic-bezier(.22, 1, .36, 1) both;
+}
+
+@keyframes startup-backdrop-fade {
+  0% { background-color: #000; opacity: 1; }
+  26% { background-color: var(--bg0); opacity: .78; }
+  80%, 100% { background-color: var(--bg0); opacity: 0; }
+}
+
+@keyframes startup-logo-dissolve {
+  0%, 16% { opacity: 1; transform: scale(1); }
+  53% { opacity: .58; }
+  100% { opacity: 0; transform: scale(.78); }
+}
+
+@keyframes startup-home-enter {
+  from { opacity: .25; transform: translateY(9px); }
   to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes startup-title-resolve {
-  0%, 26% { opacity: 1; transform: scale(1); }
-  40%, 100% { opacity: 0; transform: scale(.92); }
-}
-
-@keyframes startup-atmosphere {
-  0% { opacity: .25; }
-  48% { opacity: 1; }
-  100% { opacity: .65; }
-}
-
-@keyframes startup-emblem {
-  0%, 30% { opacity: 0; transform: perspective(900px) translateY(8px) rotateY(-14deg) scale(.88); }
-  44% { opacity: .8; }
-  60% { opacity: 1; transform: perspective(900px) translateY(1px) rotateY(-3deg) scale(.99); }
-  76%, 100% { opacity: 1; transform: perspective(900px) translateY(0) rotateY(0) scale(1); }
-}
-
-@keyframes startup-material {
-  0%, 30% { filter: saturate(.15) brightness(.65); }
-  56% { filter: saturate(.75) brightness(.95); }
-  76%, 100% { filter: saturate(1) brightness(1); }
-}
-
-@keyframes startup-sheen {
-  0%, 42% { opacity: 0; background-position: 100% 0; }
-  50% { opacity: .8; }
-  76% { opacity: .8; background-position: 0% 0; }
-  84%, 100% { opacity: 0; background-position: 0% 0; }
-}
-
-@keyframes startup-wordmark {
-  0%, 62% { opacity: 0; transform: translateY(6px); }
-  82%, 100% { opacity: 1; transform: translateY(0); }
-}
-
-.startup-animation.is-reduced .startup-title,
-.startup-animation.is-reduced .startup-sheen {
-  display: none;
-}
-
-.startup-animation.is-reduced .startup-atmosphere,
-.startup-animation.is-reduced .startup-emblem,
-.startup-animation.is-reduced .startup-logo,
-.startup-animation.is-reduced .startup-wordmark {
-  animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .startup-title, .startup-sheen { display: none; }
-  .startup-atmosphere, .startup-emblem, .startup-logo, .startup-wordmark { animation: none; }
 }
