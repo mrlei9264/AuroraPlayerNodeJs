@@ -174,7 +174,7 @@ function sanitizeSettings(input: unknown): Partial<AppSettingsData> {
   if (typeof raw.fontFamily === 'string') result.fontFamily = raw.fontFamily
   if ([12, 13, 14, 15, 16].includes(Number(raw.fontSize))) result.fontSize = Number(raw.fontSize) as AppSettingsData['fontSize']
   if (Number.isFinite(raw.playbackVolume)) result.playbackVolume = Math.max(0, Math.min(100, Math.round(Number(raw.playbackVolume))))
-  for (const key of ['reducedMotion', 'reduceTransparency', 'startupAnimationEnabled', 'backgroundImageEnabled', 'resumePlayback', 'performanceHudEnabled', 'autoplayNextMedia', 'proxyEnabled', 'proxyBypassLocal'] as const) {
+  for (const key of ['reducedMotion', 'reduceTransparency', 'enhancedAntialiasing', 'startupAnimationEnabled', 'backgroundImageEnabled', 'resumePlayback', 'performanceHudEnabled', 'autoplayNextMedia', 'proxyEnabled', 'proxyBypassLocal'] as const) {
     if (typeof raw[key] === 'boolean') result[key] = raw[key]
   }
   if (raw.navigationPlayPrimaryAction === 'open-player' || raw.navigationPlayPrimaryAction === 'toggle-playback') result.navigationPlayPrimaryAction = raw.navigationPlayPrimaryAction
@@ -197,7 +197,7 @@ export async function pickMediaFiles(win: BrowserWindow): Promise<string[] | nul
     filters: [
       {
         name: 'Media',
-        extensions: MEDIA_EXTS
+        extensions: [...MEDIA_EXTS, 'iso']
       },
       { name: 'All Files', extensions: ['*'] }
     ]

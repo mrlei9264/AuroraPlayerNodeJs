@@ -5,7 +5,7 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { app, ipcMain } from 'electron'
 import { I, E } from '../../shared/channels'
-import type { MediaItem, VideoPreviewFrame, VideoPreviewResult } from '../../shared/types'
+import { isBlurayMedia, type MediaItem, type VideoPreviewFrame, type VideoPreviewResult } from '../../shared/types'
 import type { LibraryRepository } from '../library/repository'
 import type { RemoteSourceManager } from '../remote/manager'
 import type { Logger } from '../system/diagnostics'
@@ -54,7 +54,7 @@ export class VideoPreviewService {
     const result = (status: VideoPreviewResult['status']): VideoPreviewResult => ({ mediaId, requestId, frames: [...frames], imagePath, total: COUNT, status, error: errorReason })
     if (controller.signal.aborted) return result('cancelled')
     const item = this.repo.findById(mediaId)
-    if (!item || item.isAudio || item.isImage) return result('error')
+    if (!item || item.isAudio || item.isImage || isBlurayMedia(item)) return result('error')
     let remoteInput: Awaited<ReturnType<typeof openPreviewInput>> | null = null
     try {
       const localPath = item.protocol === 'local' ? item.url : this.localCopy(item)

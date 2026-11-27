@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react'
-import { displayMediaTitle, formatTime, type MediaTrackCatalog } from '../../shared/types'
+import { LiquidGlass } from '../shared/liquidGlass'
+import { displayMediaTitle, formatTime, isBlurayMedia, type MediaTrackCatalog } from '../../shared/types'
 import { I } from '../../shared/channels'
 import { Icon } from '../core/icons'
 import { coverUrl } from '../core/player'
 import { p, useRuntime } from '../core/runtime'
 import { AudioArtwork } from './mediaArtwork'
 import { MediaVideoPreviews } from './mediaVideoPreviews'
+import { CoverGenerationIndicator } from '../shared/coverGenerationIndicator'
 
 const COPY = {
   en: {
@@ -63,6 +65,7 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
   }
 
   const resolution = tracks?.width && tracks.height ? `${tracks.width} × ${tracks.height}` : '—'
+  const hasVideoPreviews = !item.isAudio && !item.isImage && !isBlurayMedia(item)
   const audioTracks = tracks?.audio ?? []
   const subtitleTracks = tracks?.subtitles ?? []
   const primaryAudio = audioTracks.find((track) => track.default) ?? audioTracks[0]
@@ -86,9 +89,10 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
         {backButton}
       </header>
 
-      <section className={`media-details-hero ${!item.isAudio && !item.isImage ? 'has-preview' : ''}`}>
+      <section className={`media-details-hero ${hasVideoPreviews ? 'has-preview' : ''}`}>
         <div className={`media-details-art ${item.isAudio ? 'audio' : ''}`}>
           {item.isAudio ? <AudioArtwork artwork={artwork || null} seed={item.id} /> : artwork ? <img src={artwork} alt="" /> : <div className="media-details-art-fallback"><Icon name="video" size={46} /></div>}
+          {!item.isAudio && !item.isImage && <CoverGenerationIndicator mediaId={item.id} />}
         </div>
         <div className="media-details-heading">
           <div className="media-details-kicker"><span>{item.protocol}</span></div>
@@ -102,11 +106,12 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
           </div>
           {!item.sourceAvailable && <div className="media-details-unavailable"><Icon name="alert" size={16} />{copy.unavailable}</div>}
         </div>
-        {!item.isAudio && !item.isImage && <MediaVideoPreviews key={item.id} item={item} />}
+        {hasVideoPreviews && <MediaVideoPreviews key={item.id} item={item} />}
       </section>
 
       <section className="media-details-content">
         {item.isAudio && <article className="media-details-panel wide">
+          <LiquidGlass pane />
           <h2>{copy.music}</h2>
           {loadingTracks && <p className="media-details-metadata-status" role="status">{copy.readingTags}</p>}
           <dl className="media-details-music-grid">
@@ -114,6 +119,7 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
           </dl>
         </article>}
         <article className="media-details-panel wide">
+          <LiquidGlass pane />
           <h2>{copy.technical}</h2>
           <div className="media-details-specs">
             <DetailSpec icon="clock" label={copy.duration} value={formatTime(duration)} />
@@ -135,6 +141,7 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
         </article>
 
         <article className="media-details-panel wide">
+          <LiquidGlass pane />
           <h2>{copy.tracks}</h2>
           <div className="media-details-track-groups">
             <TrackGroup icon="music" title={copy.audioTracks} tracks={audioTracks.map((track) => `${track.title}${track.language ? ` · ${track.language}` : ''}${track.codec ? ` · ${track.codec.toUpperCase()}` : ''}`)} empty={copy.none} />
@@ -143,6 +150,7 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
         </article>
 
         <article className="media-details-panel wide">
+          <LiquidGlass pane />
           <h2>{copy.file}</h2>
           <dl className="media-details-file-grid">
             <div><dt>{copy.fileName}</dt><dd>{item.fileName}</dd></div>

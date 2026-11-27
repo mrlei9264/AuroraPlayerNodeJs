@@ -95,8 +95,23 @@ function migrate(db: DatabaseSync): void {
   if (!downloadColumns.some((column) => column.name === 'segments_json')) db.exec("ALTER TABLE downloads ADD COLUMN segments_json TEXT NOT NULL DEFAULT '[]'")
   const row = db.prepare('PRAGMA user_version').get() as { user_version: number }
   const version = row.user_version
-  if (version < 5) {
-    db.exec('PRAGMA user_version = 5')
+  if (version < 6) {
+    db.exec(`
+      BEGIN;
+      UPDATE media SET meta_probed = 0 WHERE is_audio = 0 AND is_image = 0;
+      PRAGMA user_version = 6;
+      COMMIT;
+    `)
+  }
+  if (version < 7) {
+    db.exec(`
+      BEGIN;
+      UPDATE media SET meta_probed = 0
+        WHERE is_audio = 0 AND is_image = 0
+          AND (lower(url) LIKE '%.iso' OR lower(remote_path) LIKE '%.iso');
+      PRAGMA user_version = 7;
+      COMMIT;
+    `)
   }
 }
 

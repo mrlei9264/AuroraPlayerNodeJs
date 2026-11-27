@@ -1,6 +1,7 @@
 import { ipcMain, BrowserWindow, dialog } from 'electron'
+import path from 'node:path'
 import { I, E } from '../shared/channels'
-import type { SessionState, PlayRequest, PlayPlan, MediaItem, MediaTrackCatalog } from '../shared/types'
+import { isBlurayDriveMedia, isNetworkBlurayMedia, type SessionState, type PlayRequest, type PlayPlan, type MediaItem, type MediaTrackCatalog } from '../shared/types'
 import { LibraryRepository } from './library/repository'
 import { LibraryController } from './library/controller'
 import { PlaylistController } from './playback/queue'
@@ -11,6 +12,10 @@ import { openPreviewInput } from './media/previewInput'
 import { SettingsStore } from './system/settings'
 import { Logger } from './system/diagnostics'
 import { listAppIcons } from './util'
+import { prepareRemoteBluray, type DiscPlaybackPlan } from './playback/remoteBluray'
+import { prepareRemoteBlurayImage } from './playback/remoteBlurayImage'
+import { smbBlurayImagePath } from './playback/bluray'
+import type { RemoteStreamProxy } from './remote/proxy'
 
 export interface PlaybackBus {
   plan: PlayPlan
@@ -39,6 +44,7 @@ export class PlaybackIpc {
       playlists: PlaylistController
       planner: PlaybackLaunchPlanner
       remote: RemoteSourceManager
+      streamProxy: RemoteStreamProxy
       probe: MediaProbeService
       settings: SettingsStore
       logger: Logger
@@ -53,6 +59,8 @@ export class PlaybackIpc {
 
     ipcMain.handle(I.appIconsList, () => listAppIcons())
 
+    ipcMain.handle(I.playPlanCancel, () => { ++this.playRequestEpoch })
+
     ipcMain.handle(I.playPlan, async (_e, rawRequest: unknown): Promise<PlayPlan> => {
       const requestEpoch = ++this.playRequestEpoch
       const request = normalizePlayRequest(rawRequest)
@@ -60,13 +68,74 @@ export class PlaybackIpc {
       try {
         const targetId = request.mediaIds[request.index]
         if (targetId != null) await this.deps.library.checkItemAvailability(targetId)
-        const plan = this.deps.planner.plan(request)
-        if (plan.ok && requestEpoch === this.playRequestEpoch) this.acceptPlan(plan, request)
+        if (requestEpoch !== this.playRequestEpoch) return invalidPlan()
+        let plan = this.deps.planner.plan(request)
+        let coverFrames: DiscPlaybackPlan['coverFrames'] | undefined
+        if (plan.ok && plan.item && isNetworkBlurayMedia(plan.item)) {
+          const sourceId = plan.item.sourceId!
+          const remotePath = plan.item.remotePath!
+          const image = /\.iso$/i.test(remotePath)
+          const result = image ? 'remoteBlurayImageUnavailable' : 'remoteBlurayUnavailable'
+          try {
+            const disc = image
+              ? await prepareRemoteBlurayImage(remote, this.deps.streamProxy.registerImageClips.bind(this.deps.streamProxy), sourceId, remotePath)
+              : await prepareRemoteBluray(remote, sourceId, remotePath)
+            if (disc) {
+              const { duration, url, discChapters } = disc
+              coverFrames = disc.coverFrames
+              const previousDuration = plan.item.duration
+              const sameTimeline = previousDuration <= 0 || Math.abs(previousDuration - duration) < 2
+              plan = { ...plan, url, discChapters, item: { ...plan.item, duration }, resumePosition: sameTimeline ? plan.resumePosition : 0 }
+            } else {
+              plan = { ...invalidPlan(), result }
+            }
+          } catch (error) {
+            this.deps.logger.warn('playback', 'Could not prepare remote Blu-ray playback', error)
+            plan = { ...invalidPlan(), result }
+          }
+        }
+        if (plan.ok && requestEpoch === this.playRequestEpoch) this.acceptPlan(plan, request, coverFrames)
         return plan
       } catch (error) {
         this.deps.logger.error('playback', `Could not prepare playback: ${errorMessage(error)}`)
         return invalidPlan()
       }
+    })
+
+    ipcMain.handle(I.libraryAddRemoteBluray, async (_event, sourceId: unknown, selection: unknown, image: unknown) => {
+      if (typeof sourceId !== 'number' || !Number.isSafeInteger(sourceId) ||
+        typeof selection !== 'string' || !selection.startsWith('/') || /[\\\x00-\x1f]/.test(selection)) return null
+      const source = remote.getSource(sourceId)
+      if (!source) return null
+      let remotePath: string
+      let fileName: string
+      if (image === true) {
+        if (!/\.iso$/i.test(selection)) return null
+        const sharePath = smbBlurayImagePath(source, selection)
+        if (sharePath) {
+          const { playableFileIds } = await this.deps.library.importPaths([sharePath])
+          if (playableFileIds.length) return playableFileIds[0]
+        }
+        remotePath = path.posix.resolve(selection)
+        fileName = path.posix.basename(remotePath)
+      } else {
+        const folder = path.posix.resolve(selection)
+        const { entries } = await remote.browse(sourceId, folder)
+        const marker = entries.find((entry) => !entry.isDirectory && /^index\.bdmv$/i.test(entry.name))
+        if (!marker) return null
+        remotePath = path.posix.join(folder, marker.name)
+        const titlePath = /^bdmv$/i.test(path.posix.basename(folder)) ? path.posix.dirname(folder) : folder
+        fileName = path.posix.basename(titlePath) || source.name
+      }
+      const key = `remote:${sourceId}:${remotePath}`
+      const existing = repo.findByUrl(key)
+      if (existing) return existing.id
+      const item = repo.insert({
+        url: key, fileName, title: image === true ? fileName.slice(0, -4) : fileName, sourceId, remotePath, sourceName: source.name,
+        protocol: source.protocol, isAudio: false, isImage: false, sourceAvailable: true,
+      })
+      this.deps.broadcast(E.libraryChanged, this.deps.library.snapshot())
+      return item.id
     })
 
     ipcMain.on(I.sessionSync, (_e, state: unknown) => {
@@ -176,18 +245,18 @@ export class PlaybackIpc {
     }
   }
 
-  private acceptPlan(plan: PlayPlan, request: PlayRequest): void {
+  private acceptPlan(plan: PlayPlan, request: PlayRequest, coverFrames?: DiscPlaybackPlan['coverFrames']): void {
     this.activeMediaId = plan.item?.id ?? null
     this.deps.onPlay(plan, request)
     if (!plan.item) return
     // Commit the accepted playback action before any probe can publish another
     // library snapshot, so it cannot overwrite the renderer's new history.
     this.deps.repo.touchPlayed(plan.item.id)
-    if (this.deps.settings.get('resumePlayback')) {
+    if (this.deps.settings.get('resumePlayback') && !isBlurayDriveMedia(plan.item)) {
       this.deps.repo.updatePlaybackProgress(plan.item.id, plan.resumePosition, plan.item.duration)
     }
     this.deps.broadcast(E.libraryChanged, this.deps.library.snapshot())
-    this.deps.probe.request(plan.item.id)
+    this.deps.probe.request(plan.item.id, coverFrames)
   }
 
   private syncSession(rawState: unknown): void {
@@ -198,7 +267,8 @@ export class PlaybackIpc {
     }
     this.deps.logger.debug('session', `state=${state.phase} media=${state.mediaId} pos=${state.position.toFixed(1)}${state.phase === 'error' && state.error ? ` error=${state.error}` : ''}`)
     if (this.deps.settings.get('resumePlayback') && state.mediaId != null && state.duration > 0) {
-      this.deps.repo.updatePlaybackProgress(state.mediaId, state.position, state.duration)
+      const item = this.deps.repo.findById(state.mediaId)
+      if (item && !isBlurayDriveMedia(item)) this.deps.repo.updatePlaybackProgress(state.mediaId, state.position, state.duration)
     }
     // Renderer invokes are asynchronous. Keep a late update for the old item
     // in its own history, but never let it overwrite the current session sent

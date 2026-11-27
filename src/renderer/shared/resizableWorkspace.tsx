@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 
 const MIN_WIDTH = 160
-const DEFAULT_WIDTH = 248
+const DEFAULT_WIDTH = 206
 const MAX_WIDTH = 440
 const STORAGE_KEY = 'aurora.network.sidebar-width.v1'
 

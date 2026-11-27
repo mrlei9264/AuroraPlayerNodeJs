@@ -1,23 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import { LiquidGlass } from '../shared/liquidGlass'
 import { useRuntime } from '../core/runtime'
 import { Icon, type IconName } from '../core/icons'
 import { I } from '../../shared/channels'
-import type { MediaItem, NavState, Section } from '../../shared/types'
+import type { LocalImportResult, MediaItem, NavState, Section } from '../../shared/types'
 import { coverUrl } from '../core/player'
 import { displayMediaTitle, formatTime } from '../../shared/types'
 import { ProgressSlider } from '../controls/controls'
 import type { AppSettingsData } from '../../main/system/settings-types'
 import bundledAppIconUrl from '../assets/icon/app_icon.png'
-import {
-  MAGNETIC_BUTTON_TRANSITION,
-  MAGNETIC_ICON_TRANSITION,
-  MAGNETIC_INDICATOR_TRANSITION,
-  magneticButtonAnimate,
-  magneticButtonInitial,
-  magneticIconAnimate,
-  magneticIconInitial,
-} from '../core/navigationMotion'
 
 export function WindowChrome() {
   const { t, win, windowMinimize, windowMaximizeToggle, windowClose, settings, appIconUrl } = useRuntime()
@@ -32,9 +24,10 @@ export function WindowChrome() {
       exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
       transition={reducedMotion ? { duration: 0.08 } : { duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
     >
+      <div className="tb-drag-strip" aria-hidden="true" />
       <div className="tb-brand">
         <img className="logo" src={appIconUrl ?? bundledAppIconUrl} alt="Aurora Player" />
-        Aurora Player
+        <span>Aurora Player</span>
       </div>
       <div className="tb-controls">
         <motion.button className="tb-btn minimize window-control-button" whileTap={{ scale: 0.92 }} data-tooltip={t('minimize')} aria-label={t('minimize')} onClick={windowMinimize}>
@@ -46,6 +39,7 @@ export function WindowChrome() {
         <motion.button className="tb-btn close window-control-button" whileTap={{ scale: 0.92 }} data-tooltip={t('close')} aria-label={t('close')} onClick={windowClose}>
           <Icon name="close" size={16} />
         </motion.button>
+        <LiquidGlass pane />
       </div>
     </motion.div>
   )
@@ -58,99 +52,46 @@ const NAV_SECTIONS: { section: Section; icon: IconName; key: string }[] = [
   { section: 'settings', icon: 'settings', key: 'settings' },
 ]
 
-export function Sidebar() {
-  const { t, nav, navigate, settings, appIconUrl } = useRuntime()
-  const navigationLabel = t('navigation')
-  const sections = NAV_SECTIONS
+export function NavigationDock() {
+  const { t, nav, navigate, settings } = useRuntime()
   const reducedMotion = settings?.reducedMotion ?? false
-  const transition = reducedMotion ? { duration: 0.08 } : { duration: 0.24, ease: [0.16, 1, 0.3, 1] as const }
-  const activeIndex = sections.findIndex((item) => item.section === nav.section)
-  const previousActiveIndex = useRef<number | null>(null)
-  const magneticDirection = previousActiveIndex.current == null || activeIndex < 0
-    ? 'idle'
-    : activeIndex > previousActiveIndex.current
-      ? 'down'
-      : activeIndex < previousActiveIndex.current
-        ? 'up'
-        : 'idle'
-  const magneticDirectionValue = magneticDirection === 'down' ? 1 : magneticDirection === 'up' ? -1 : 0
-  const magneticSwitching = !reducedMotion && magneticDirection !== 'idle'
-
-  useEffect(() => {
-    if (activeIndex >= 0) previousActiveIndex.current = activeIndex
-  }, [activeIndex])
-
-  const activateFromKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>, action: () => void) => {
-    if ((event.key === 'Enter' || event.key === ' ' || event.code === 'Space') && !event.repeat) {
-      event.preventDefault()
-      action()
-    }
-  }
-
   return (
-    <motion.aside
-      layout={!reducedMotion}
-      className={`sidebar ${settings?.reducedMotion ? 'reduce-motion' : ''}`}
-      aria-label={navigationLabel}
-      initial={reducedMotion ? { opacity: 0 } : { opacity: 0, x: -14 }}
-      animate={{ opacity: 1, x: 0 }}
-      exit={reducedMotion ? { opacity: 0 } : { opacity: 0, x: -12 }}
-      transition={transition}
+    <motion.div
+      className="aurora-dock"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: reducedMotion ? 0 : 0.18 }}
     >
-      <nav className="nav-list" aria-label={navigationLabel}>
-        <div className="nav-mark">
-          <img className="app-mark" src={appIconUrl ?? bundledAppIconUrl} alt="Aurora Player" />
-        </div>
-        <div className="nav-items">
-          {sections.map((item) => {
-            const active = nav.section === item.section
-            const label = item.section === 'library' ? t('libraryTitle') : item.section === 'remote' ? t('networkMedia') : t(item.key)
-            return (
-              <motion.button
-                type="button"
-                key={item.section}
-                data-section={item.section}
-                data-tooltip={label}
-                data-tooltip-side="right"
-                className={`nav-item ${active ? 'active' : ''}`}
-                onClick={() => navigate({ section: item.section })}
-                onKeyDown={(event) => activateFromKeyboard(event, () => navigate({ section: item.section }))}
-                aria-label={label}
-                aria-current={active ? 'page' : undefined}
-                initial={active && magneticSwitching ? magneticButtonInitial(magneticDirectionValue) : false}
-                animate={active && magneticSwitching ? magneticButtonAnimate(magneticDirectionValue) : { y: 0, scale: 1 }}
-                transition={active && magneticSwitching ? MAGNETIC_BUTTON_TRANSITION : { duration: 0.08 }}
-                whileTap={{ scale: 0.94 }}
-              >
-                {active && (
-                  <motion.span
-                    className="nav-active-motion"
-                    layoutId="sidebar-active"
-                    transition={reducedMotion ? { duration: 0.08 } : MAGNETIC_INDICATOR_TRANSITION}
-                  />
-                )}
+      <nav className="aurora-nav liquid-surface" aria-label={t('navigation')}>
+        <LiquidGlass />
+        {NAV_SECTIONS.map(({ section, icon, key }) => {
+          const active = nav.section === section
+          const label = t(section === 'library' ? 'libraryTitle' : section === 'remote' ? 'networkMedia' : key)
+          return (
+            <button
+              type="button"
+              key={section}
+              data-section={section}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => navigate({ section })}
+            >
+              {active && (
                 <motion.span
-                  className="nav-icon"
-                  initial={active && magneticSwitching
-                    ? magneticIconInitial(magneticDirectionValue)
-                    : false}
-                  animate={active && magneticSwitching
-                    ? magneticIconAnimate(magneticDirectionValue)
-                    : { y: 0, scale: 1 }}
-                  transition={active && magneticSwitching
-                    ? MAGNETIC_ICON_TRANSITION
-                    : { duration: 0.08 }}
-                >
-                  <Icon name={item.icon} size={28} strokeWidth={1.8} />
-                </motion.span>
-                {active && <span className="nav-label">{label}</span>}
-              </motion.button>
-            )
-          })}
-        </div>
+                  className="aurora-nav-selection"
+                  layoutId={reducedMotion ? undefined : 'aurora-navigation-selection'}
+                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                  aria-hidden="true"
+                />
+              )}
+              <Icon name={icon} size={22} strokeWidth={1.8} />
+              <span>{label}</span>
+            </button>
+          )
+        })}
       </nav>
       <HomePlaybackStatus />
-    </motion.aside>
+    </motion.div>
   )
 }
 
@@ -204,10 +145,11 @@ function HomePlaybackStatus() {
   return (
     <motion.div
       layout={!reducedMotion}
-      className="home-playback-status"
+      className="home-playback-status liquid-surface"
       data-playback-state={idle ? 'idle' : session.paused ? 'paused' : 'playing'}
       data-primary-action={primaryAction}
     >
+      <LiquidGlass />
       <motion.button
         type="button"
         className="home-playback-toggle"
@@ -234,96 +176,6 @@ function HomePlaybackStatus() {
   )
 }
 
-export function ToastHost({ showNotificationCenter = true }: { showNotificationCenter?: boolean }) {
-  const { t, settings, toasts, notificationHistory, pauseToast, resumeToast, clearNotifications, removeNotification } = useRuntime()
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const centerRef = useRef<HTMLDivElement>(null)
-  const dateFormatter = useMemo(
-    () => new Intl.DateTimeFormat(settings?.language === 'zh' ? 'zh-CN' : 'en-US', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
-    [settings?.language]
-  )
-
-  useEffect(() => {
-    if (!historyOpen) return
-    const closeFromOutside = (event: PointerEvent) => {
-      if (!centerRef.current?.contains(event.target as Node)) setHistoryOpen(false)
-    }
-    const closeFromKeyboard = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setHistoryOpen(false)
-    }
-    document.addEventListener('pointerdown', closeFromOutside)
-    document.addEventListener('keydown', closeFromKeyboard)
-    return () => {
-      document.removeEventListener('pointerdown', closeFromOutside)
-      document.removeEventListener('keydown', closeFromKeyboard)
-    }
-  }, [historyOpen])
-
-  useEffect(() => {
-    if (!showNotificationCenter) setHistoryOpen(false)
-  }, [showNotificationCenter])
-
-  return (
-    <>
-      {showNotificationCenter && <div className="notification-center" ref={centerRef}>
-        <button
-          type="button"
-          className={`notification-center-toggle ${historyOpen ? 'active' : ''}`}
-          onClick={() => setHistoryOpen((open) => !open)}
-          data-tooltip={t('notifications')}
-          aria-label={t('notifications')}
-          aria-expanded={historyOpen}
-        >
-          <Icon name="bell" size={21} />
-          {notificationHistory.length > 0 && <span>{notificationHistory.length > 99 ? '99+' : notificationHistory.length}</span>}
-        </button>
-        {historyOpen && (
-          <section className="notification-center-panel" aria-label={t('notifications')}>
-            <header>
-              <h2>{t('notifications')}</h2>
-              {notificationHistory.length > 0 && <button type="button" onClick={() => void clearNotifications()}>{t('clearNotifications')}</button>}
-            </header>
-            <div className="notification-history-list">
-              {notificationHistory.length > 0 ? notificationHistory.map((record) => (
-                <article key={record.id} className={`notification-history-item ${record.kind}`}>
-                  <span className="notification-history-icon"><Icon name={record.kind === 'error' ? 'alert' : record.kind === 'success' ? 'check' : 'info'} size={15} /></span>
-                  <span className="notification-history-copy">
-                    <strong>{record.title ?? t(record.kind === 'success' ? 'notificationSuccessTitle' : record.kind === 'error' ? 'notificationErrorTitle' : 'notificationInfoTitle')}</strong>
-                    <span>{record.message}</span>
-                    <time dateTime={new Date(record.createdAt).toISOString()}>{dateFormatter.format(record.createdAt)}</time>
-                  </span>
-                  <button type="button" className="notification-history-delete" data-tooltip={t('deleteNotification')} aria-label={t('deleteNotification')} onClick={() => void removeNotification(record.id)}><Icon name="trash" size={14} /></button>
-                </article>
-              )) : <div className="notification-history-empty">{t('noNotifications')}</div>}
-            </div>
-          </section>
-        )}
-      </div>}
-      <div className="toast-host" aria-live="polite" aria-atomic="false">
-        {toasts.map((toastItem) => (
-          <div
-            key={toastItem.id}
-            className={`toast ${toastItem.kind}`}
-            role={toastItem.kind === 'error' ? 'alert' : 'status'}
-            onMouseEnter={() => pauseToast(toastItem.id)}
-            onMouseLeave={() => resumeToast(toastItem.id)}
-          >
-            <span className="toast-icon">
-              <Icon name={toastItem.kind === 'error' ? 'alert' : toastItem.kind === 'success' ? 'check' : 'info'} size={16} />
-            </span>
-            <span className="toast-copy"><strong>{toastItem.title}</strong><span className="toast-message">{toastItem.message}</span></span>
-            {toastItem.action && (
-              <button type="button" className="toast-action" onClick={() => toastItem.action!.onClick()}>
-                {toastItem.action.label}
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
-    </>
-  )
-}
-
 export function DialogHost() {
   const { dialog, closeDialog } = useRuntime()
   if (!dialog) return null
@@ -343,6 +195,7 @@ function DialogContent({ dialog, onClose }: { dialog: NonNullable<ReturnType<typ
     return (
       <div className="dialog-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(null) }}>
         <div className="dialog">
+          <LiquidGlass pane />
           <div className="dialog-title">{dialog.title}</div>
           {dialog.message && <div className="dialog-message">{dialog.message}</div>}
           <input ref={inputRef} className="input" value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') onClose(value); if (e.key === 'Escape') onClose(null) }} />
@@ -358,6 +211,7 @@ function DialogContent({ dialog, onClose }: { dialog: NonNullable<ReturnType<typ
   return (
     <div className="dialog-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(false) }}>
       <div className="dialog">
+        <LiquidGlass pane />
         <div className="dialog-title">{dialog.title}</div>
         {dialog.message && <div className="dialog-message">{dialog.message}</div>}
         <div className="dialog-actions">
@@ -397,6 +251,7 @@ export function CtxMenuHost() {
   const y = Math.max(8, Math.min(ctxMenu.y, window.innerHeight - estimatedHeight - 8))
   return (
     <div className="ctx-menu" role="menu" style={{ left: x, top: y }}>
+      <LiquidGlass pane />
       {ctxMenu.items.map((item, i) => {
         if (item.divider) return <div key={i} className="ctx-sep" />
         return (
@@ -431,11 +286,13 @@ export function CtxMenuHost() {
 
 export function HudHost() {
   const { hud, settings } = useRuntime()
-  const enabled = Boolean(settings?.performanceHudEnabled)
+  return settings?.performanceHudEnabled ? <PerformanceHud hud={hud} /> : null
+}
+
+const PerformanceHud = React.memo(function PerformanceHud({ hud }: { hud: ReturnType<typeof useRuntime>['hud'] }) {
   const [rendererRefreshRate, setRendererRefreshRate] = useState(0)
 
   useEffect(() => {
-    if (!enabled) return
     let frame = 0
     let frameCount = 0
     let sampledAt = performance.now()
@@ -459,9 +316,8 @@ export function HudHost() {
       cancelAnimationFrame(frame)
       document.removeEventListener('visibilitychange', resetSample)
     }
-  }, [enabled])
+  }, [])
 
-  if (!enabled) return null
   const rows: [string, string][] = []
   rows.push(['CPU', hud && !hud.cpuUnavailable ? `${hud.cpu.toFixed(1)}%` : '--'])
   rows.push(['GPU', hud && !hud.gpuUnavailable ? `${hud.gpu.toFixed(1)}%` : '--'])
@@ -470,6 +326,7 @@ export function HudHost() {
   return (
     <div className="hud" role="group" aria-label="Application performance">
       <div className="hud-panel">
+        <LiquidGlass pane />
         {rows.map(([k, v]) => (
           <div className="hud-row" key={k}>
             <span className="k">{k}</span>
@@ -479,7 +336,7 @@ export function HudHost() {
       </div>
     </div>
   )
-}
+})
 
 export function MiniPlayer({ surface = false }: { surface?: boolean } = {}) {
   const { session, library, nav, t, navigate, engine, playNext, playPrevious, togglePlayPause, setVolume, toggleMute, stopPlayback, setFullscreen, win, settings } = useRuntime()
@@ -501,6 +358,7 @@ export function MiniPlayer({ surface = false }: { surface?: boolean } = {}) {
   if (surface || nav.section === 'home') {
     return (
       <motion.div className={`cinema-mini-player mini-player ${surface ? 'player-surface-controls' : ''}`} {...presence}>
+        <LiquidGlass pane />
         <div className="mp-cover" onClick={() => navigate({ section: 'player' })}>
           {item?.coverPath ? <img src={coverUrl(item.coverPath)} alt="" /> : <Icon name={item?.isAudio ? 'music' : 'video'} size={21} />}
         </div>
@@ -635,9 +493,10 @@ export function GlobalShortcuts() {
 }
 
 export function DragDropImporter() {
-  const { t, toast } = useRuntime()
+  const { t, toast, play } = useRuntime()
   const [over, setOver] = useState(false)
   const dragDepth = useRef(0)
+  const dropSequence = useRef(0)
 
   useEffect(() => {
     const onDragEnter = (e: DragEvent) => {
@@ -661,10 +520,14 @@ export function DragDropImporter() {
       const files = Array.from(e.dataTransfer?.files ?? [])
       if (!files.length) return
       e.preventDefault()
-      const paths = files.map((f) => window.aurora.pathForFile(f))
-      void window.aurora.invoke(I.libraryAddPaths, paths).then((added) => {
-        toast('success', t('filesImportedNotification', { count: added as number }))
-      })
+      const paths = files.map((f) => window.aurora.pathForFile(f)).filter(Boolean)
+      if (!paths.length) return
+      const sequence = ++dropSequence.current
+      void window.aurora.invoke(I.libraryImportPaths, paths).then((value) => {
+        const { added, playableFileIds } = value as LocalImportResult
+        if (added > 0) toast('success', t('filesImportedNotification', { count: added }), { title: t('notificationImportTitle') })
+        if (playableFileIds.length && sequence === dropSequence.current) void play(playableFileIds, 0)
+      }).catch(() => toast('error', t('dropImportFailed')))
     }
     window.addEventListener('dragenter', onDragEnter)
     window.addEventListener('dragover', onDragOver)
@@ -676,7 +539,7 @@ export function DragDropImporter() {
       window.removeEventListener('dragleave', onDragLeave)
       window.removeEventListener('drop', onDrop)
     }
-  }, [t, toast])
+  }, [play, t, toast])
 
   if (!over) return null
   return (

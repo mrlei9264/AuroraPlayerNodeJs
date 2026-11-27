@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
 import { Icon, type IconName } from '../core/icons'
 import { useRuntime } from '../core/runtime'
+import { LiquidGlass } from './liquidGlass'
+import { CoverGenerationIndicator } from './coverGenerationIndicator'
 import type { MediaItem } from '../../shared/types'
 import { coverUrl } from '../core/player'
 import { displayMediaTitle, formatTime } from '../../shared/types'
@@ -14,6 +16,7 @@ export function MediaTile({ item, onPlay, onContextMenu, selected, onSelect }: {
     >
       <div className="tile-media">
         <img src={item.coverPath ? coverUrl(item.coverPath) : ''} alt="" />
+        {!item.isAudio && <CoverGenerationIndicator mediaId={item.id} />}
         <div className="tile-play">
           <div className="play-bubble">
             <Icon name="play" size={20} />
@@ -50,6 +53,7 @@ export function MediaRow({ item, index, onPlay, onContextMenu, active }: { item:
       {index != null && <div className="row-index">{index + 1}</div>}
       <div className="row-thumb">
         <img src={item.coverPath ? coverUrl(item.coverPath) : ''} alt="" />
+        {!item.isAudio && <CoverGenerationIndicator mediaId={item.id} compact />}
       </div>
       <div className="row-title">{displayMediaTitle(item.title, item.fileName)}</div>
       <div className="row-sub">{item.artist || item.album || ''}</div>
@@ -82,7 +86,7 @@ export function PageHeader({ title, subtitle, children }: { title: string; subti
         <div className="page-title">{title}</div>
         {subtitle && <div className="page-sub">{subtitle}</div>}
       </div>
-      {children && <div className="actions">{children}</div>}
+      {children && <div className="actions">{children}<LiquidGlass pane /></div>}
     </div>
   )
 }

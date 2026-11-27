@@ -1,5 +1,5 @@
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useId } from 'react'
-import { LayoutGroup, useReducedMotion } from 'motion/react'
+import { useReducedMotion } from 'motion/react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { p, useLibraryRuntime } from '../core/runtime'
 import { FilledIcon, Icon, type IconName } from '../core/icons'
@@ -10,7 +10,10 @@ import { collectSimilarVideos } from './libraryCollections'
 import { AudioArtwork } from './mediaArtwork'
 import { FloatingMenu } from '../shared/floatingMenu'
 import { clearIdleThumbnails, ThumbnailImage } from '../shared/thumbnail'
-import { TabHighlight, useItemRevealAnimation } from '../shared/tabMotion'
+import { useItemRevealAnimation } from '../shared/tabMotion'
+import { MediaFilterTabs } from '../shared/mediaFilterTabs'
+import { LiquidGlass } from '../shared/liquidGlass'
+import { CoverGenerationIndicator } from '../shared/coverGenerationIndicator'
 
 type MediaKind = 'video' | 'audio'
 type LibraryTab = 'all' | 'favorite' | MediaKind
@@ -288,6 +291,7 @@ function LibraryPageView() {
   const filterSignature = JSON.stringify([kind, query, source])
   const previousFiltersRef = useRef(filterSignature)
   const [busy, setBusy] = useState(false)
+  const [cleaningMissing, setCleaningMissing] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const searchToggleRef = useRef<HTMLButtonElement>(null)
   const searchWasOpenRef = useRef(false)
@@ -313,13 +317,6 @@ function LibraryPageView() {
   const [selectedMediaIds, setSelectedMediaIds] = useState<Set<number>>(() => new Set())
   const pageRef = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const scrollHideTimerRef = useRef(0)
-  const revealScrollbar = useCallback(() => {
-    scrollRef.current?.classList.add('is-scrolling')
-    window.clearTimeout(scrollHideTimerRef.current)
-    scrollHideTimerRef.current = window.setTimeout(() => scrollRef.current?.classList.remove('is-scrolling'), 2000)
-  }, [])
-  useEffect(() => () => window.clearTimeout(scrollHideTimerRef.current), [])
   const gridRef = useRef<HTMLDivElement>(null)
   const viewAnchorMediaIdRef = useRef<number | null>(null)
   const locatedMediaIdRef = useRef<number | null>(null)
@@ -646,13 +643,8 @@ function LibraryPageView() {
       toggleSelected([card.item.id])
       return
     }
-    if (card.item.sourceAvailable) {
-      const ids = visibleCards.filter((candidate) => candidate.item.sourceAvailable).map((candidate) => candidate.item.id)
-      void play(ids, ids.indexOf(card.item.id))
-      return
-    }
-    navigate({ section: 'library', mediaId: card.item.id })
-    toast('info', t('libraryUnavailableHint'))
+    const ids = visibleCards.filter((candidate) => candidate.item.sourceAvailable || candidate.item.id === card.item.id).map((candidate) => candidate.item.id)
+    void play(ids, ids.indexOf(card.item.id))
   }
 
   const toggleSelected = (ids: number[]) => {
@@ -721,7 +713,7 @@ function LibraryPageView() {
     openCtxMenu(anchor?.left ?? event.clientX, anchor?.bottom ?? event.clientY, [
       { label: selectedMediaIds.has(item.id) ? t('deselectItem') : t('selectItem'), icon: 'check', checked: selectedMediaIds.has(item.id), onSelect: () => { setSelectionMode(true); toggleSelected([item.id]) } },
       { divider: true },
-      { label: t('play'), icon: 'play', disabled: !item.sourceAvailable, onSelect: () => void play([item.id], 0) },
+      { label: t('play'), icon: 'play', onSelect: () => void play([item.id], 0) },
       { label: t('mediaInfo'), icon: 'info', onSelect: () => navigate({ section: 'library', mediaId: item.id }) },
       { label: t('addToQueue'), icon: 'playlist', disabled: !item.sourceAvailable, onSelect: () => void enqueue([item.id]) },
       { label: item.favorite ? t('unfavorite') : t('favorite'), icon: 'heart', checked: item.favorite, onSelect: () => toggleFavorite(item.id) },
@@ -787,7 +779,7 @@ function LibraryPageView() {
   const resetFilters = () => { setKind('video'); setQuery(''); setSource('all') }
   const removeSelected = async () => {
     const ids = selectedCards.map((card) => card.item.id)
-    if (!ids.length || busy) return
+    if (!ids.length || busy || cleaningMissing) return
     const accepted = await confirm(t('removeMediaTitle'), `${t('libraryRemoveCount', { count: ids.length })} ${t('removeMediaMessage')}`, { confirmLabel: t('remove'), danger: true })
     if (!accepted) return
     setBusy(true)
@@ -795,6 +787,30 @@ function LibraryPageView() {
     catch { toast('error', t('libraryActionFailed')) }
     finally { setBusy(false) }
   }
+  const removeMissingLocal = async () => {
+    if (cleaningMissing || availabilityRefreshing || busy) return
+    setCleaningMissing(true)
+    try {
+      const missing = await p<Array<Pick<MediaItem, 'id' | 'url'>>>(I.libraryFindMissingLocal)
+      if (!missing.length) {
+        toast('info', t('libraryNoMissingLocal'))
+        return
+      }
+      const accepted = await confirm(
+        t('libraryRemoveMissingLocal'),
+        t('libraryRemoveMissingLocalMessage', { count: missing.length }),
+        { confirmLabel: t('remove'), danger: true },
+      )
+      if (!accepted) return
+      const count = await removeMedia({ missingLocal: missing })
+      if (count === 0) toast('info', t('libraryNoMissingLocal'))
+    } catch {
+      toast('error', t('libraryActionFailed'))
+    } finally {
+      setCleaningMissing(false)
+    }
+  }
+  const removeMissingLabel = t(cleaningMissing ? 'libraryCheckingMissingLocal' : 'libraryRemoveMissingLocal')
   const handleKeys = (event: React.KeyboardEvent) => {
     if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return
     const editing = event.target instanceof HTMLElement && (event.target.matches('input, textarea, select') || event.target.isContentEditable)
@@ -810,28 +826,29 @@ function LibraryPageView() {
 
   return (
     <main ref={pageRef} className={`library-page library-workspace ${reduceMotion ? 'is-reduced' : ''}`} aria-label={t('libraryTitle')} onKeyDown={handleKeys} tabIndex={-1}>
+      <header className="prism-page-heading"><h1>{t('libraryTitle')}</h1></header>
       <section className="library-files" aria-label={filesTitle}>
         <div className="library-files-head library-toolbar">
           <div className="library-organize-row">
-            <LayoutGroup id="library-tab-selection"><div className="library-tab-dock has-tab-motion" role="group" aria-label={t('mediaType')}>
-              {([
-                ['video', t('videos'), 'video', libraryStats.videos],
-                ['audio', t('audios'), 'music', libraryStats.audios],
-                ['favorite', t('favorites'), 'heart', libraryStats.favorites]
-              ] as const).map(([value, label, icon, count]) => (
-                <button type="button" key={value} aria-pressed={kind === value} aria-label={`${label} ${count.toLocaleString(locale)}`} data-tooltip={label} className={kind === value ? 'active' : ''} onClick={() => setKind(value)}>
-                  {kind === value && <TabHighlight reducedMotion={!!reduceMotion} />}
-                  <Icon name={icon} size={16} />
-                  <span className="library-category-label">{label}</span>
-                  <span className="library-category-count">{count.toLocaleString(locale)}</span>
-                </button>
-              ))}
-            </div></LayoutGroup>
+            <MediaFilterTabs<LibraryTab>
+              id="library-tab-selection"
+              label={t('mediaType')}
+              value={kind}
+              tabs={[
+                { value: 'video', label: t('videos'), icon: 'video', count: libraryStats.videos },
+                { value: 'audio', label: t('audios'), icon: 'music', count: libraryStats.audios },
+                { value: 'favorite', label: t('favorites'), icon: 'heart', count: libraryStats.favorites },
+              ]}
+              locale={locale}
+              reducedMotion={!!reduceMotion}
+              onChange={setKind}
+            />
             <div className="library-toolbar-spacer" />
             {!selectionMode && (query || source !== 'all'
               ? <span className="library-toolbar-hint is-results" aria-live="polite">{t('libraryResults', { count: visibleCards.length.toLocaleString(locale) })}</span>
               : <button type="button" className="library-toolbar-info" data-tooltip={t('libraryBrowseHint')} aria-label={t('libraryBrowseHint')}><Icon name="info" size={16} /></button>)}
             <div className="library-toolbar-actions" role="group" aria-label={t('libraryActions')}>
+              <LiquidGlass pane />
               <button ref={searchToggleRef} type="button" className="library-action icon" onClick={openSearch} aria-label={t('search')} data-tooltip={t('search')} aria-expanded={searchOpen}><Icon name="search" size={17} /></button>
               <LibraryToolbarMenu label={t('addMedia')} icon="plus" options={[
                 { label: t('addFile'), icon: 'file', onSelect: () => void addMediaDialog() },
@@ -865,11 +882,13 @@ function LibraryPageView() {
               <span className="library-toolbar-actions-divider" aria-hidden="true" />
               <button type="button" className={`library-action icon ${selectionMode ? 'active' : ''}`} aria-pressed={selectionMode} aria-label={selectionMode ? t('cancelSelection') : t('selectItems')} data-tooltip={selectionMode ? t('cancelSelection') : t('selectItems')} onClick={() => selectionMode ? leaveSelectionMode() : setSelectionMode(true)}><Icon name={selectionMode ? 'close' : 'check'} size={17} /></button>
               {currentMedia && <button type="button" className="library-action locate" aria-label={t('libraryLocatePlaying')} data-tooltip={t('libraryLocatePlaying')} onClick={locateCurrent}><Icon name="locate" size={17} /></button>}
-              <button type="button" className="library-action icon" disabled={availabilityRefreshing} onClick={() => void refreshAvailability()} aria-busy={availabilityRefreshing} aria-label={checkFilesLabel} data-tooltip={checkFilesLabel}><Icon name="refresh" size={17} /></button>
+              <button type="button" className="library-action icon" disabled={availabilityRefreshing || cleaningMissing} onClick={() => void refreshAvailability()} aria-busy={availabilityRefreshing} aria-label={checkFilesLabel} data-tooltip={checkFilesLabel}><Icon name="refresh" size={17} /></button>
+              <button type="button" className="library-action icon" disabled={cleaningMissing || availabilityRefreshing || busy} onClick={() => void removeMissingLocal()} aria-busy={cleaningMissing} aria-label={removeMissingLabel} data-tooltip={removeMissingLabel}><Icon name="trash" size={17} /></button>
             </div>
           </div>
           {searchOpen && (
             <div className="library-query-field library-search-dock">
+              <LiquidGlass pane />
               <Icon name="search" size={17} />
               <input ref={searchRef} type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('librarySearchHint')} aria-label={t('librarySearchHint')} />
               <button type="button" onClick={() => { if (query) { setQuery(''); searchRef.current?.focus() } else closeSearch() }} aria-label={query ? t('libraryClearSearch') : t('close')}><Icon name="close" size={15} /></button>
@@ -881,11 +900,11 @@ function LibraryPageView() {
               <span aria-live="polite">{t('selectedCount', { count: selectedCards.length })}</span>
               <button type="button" className="library-action" disabled={!selectedCards.length} onClick={() => void setFavorites(selectedCards.map((card) => card.item.id), !allSelectedFavorite).catch(() => toast('error', t('libraryActionFailed')))}><Icon name="heart" size={16} />{allSelectedFavorite ? t('unfavorite') : t('favorite')}</button>
               <button type="button" className="library-action" disabled={selectedCards.length < 2} onClick={() => void createCollection()}><Icon name="library" size={16} />{t('combineAsCollection')}</button>
-              <button type="button" className="library-action danger" disabled={!selectedCards.length || busy} onClick={() => void removeSelected()}><Icon name="trash" size={16} />{t('removeFromLibrary')}</button>
+              <button type="button" className="library-action danger" disabled={!selectedCards.length || busy || cleaningMissing} onClick={() => void removeSelected()}><Icon name="trash" size={16} />{t('removeFromLibrary')}</button>
             </div>
           ) : null}
         </div>
-        <div ref={scrollRef} className="library-file-viewport" tabIndex={0} role="region" aria-label={filesTitle} onScroll={revealScrollbar} onWheel={revealScrollbar} onPointerMove={revealScrollbar} onFocusCapture={revealScrollbar}>
+        <div ref={scrollRef} className="library-file-viewport" tabIndex={0} role="region" aria-label={filesTitle}>
         {visibleCards.length > 0 ? (
           <div
             ref={gridRef}
@@ -1004,6 +1023,7 @@ function LibraryCollectionCard({
             {previewCards.map((card, index) => (
               <span className="library-collection-preview" key={card.item.id} style={{ '--preview-index': index } as React.CSSProperties}>
                 {card.kind === 'audio' ? <AudioArtwork artwork={card.artwork} seed={card.item.id} thumbnail /> : card.artwork ? <ThumbnailImage src={card.artwork} alt="" loading="lazy" decoding="async" fetchPriority="low" /> : <span className="media-artwork-fallback compact"><Icon name="video" size={30} /></span>}
+                {card.kind === 'video' && <CoverGenerationIndicator mediaId={card.item.id} compact />}
               </span>
             ))}
             {selectionMode && <span className="library-card-selection"><Icon name="check" size={14} /></span>}
@@ -1042,9 +1062,10 @@ function LibraryFileCard({ card, current, selected, selectionMode, onToggleFavor
   const sourceIcon = !card.item.sourceAvailable ? 'alert' : card.item.protocol === 'local' ? 'folder' : 'network'
   return (
     <div className={`library-file-card ${card.kind} ${selected ? 'selected' : ''} ${current ? 'is-current' : ''} ${!card.item.sourceAvailable ? 'is-unavailable' : ''}`} data-media-id={card.item.id} onContextMenu={onContextMenu}>
-      <button type="button" className="library-file-open" onClick={onOpen} aria-label={`${selectionMode ? t('selectItem') : card.item.sourceAvailable ? t('play') : t('mediaInfo')}: ${card.title}`} aria-current={current ? 'true' : undefined} aria-pressed={selectionMode ? selected : undefined}>
+      <button type="button" className="library-file-open" onClick={onOpen} aria-label={`${selectionMode ? t('selectItem') : t('play')}: ${card.title}`} aria-current={current ? 'true' : undefined} aria-pressed={selectionMode ? selected : undefined}>
         <span className={`library-file-art ${card.kind === 'audio' ? 'audio-art' : ''}`}>
           {card.kind === 'audio' ? <AudioArtwork artwork={card.artwork} seed={card.item.id} thumbnail /> : card.artwork ? <ThumbnailImage src={card.artwork} alt="" loading="lazy" decoding="async" fetchPriority="low" /> : <span className="media-artwork-fallback compact"><Icon name="video" size={31} /></span>}
+          {card.kind === 'video' && <CoverGenerationIndicator mediaId={card.item.id} />}
           {!selectionMode && card.item.sourceAvailable && <span className="library-card-play"><Icon name="play" size={23} /></span>}
           {card.overlayDuration && <span className="library-file-duration">{card.overlayDuration}</span>}
           {selectionMode && <span className="library-card-selection"><Icon name="check" size={14} /></span>}

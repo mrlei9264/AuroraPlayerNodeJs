@@ -1,4 +1,4 @@
-import type { MediaItem, PlayPlan, PlayRequest, MediaKind } from '../../shared/types'
+import { isBlurayDriveMedia, type MediaItem, type PlayPlan, type PlayRequest, type MediaKind } from '../../shared/types'
 import { getResumePosition } from '../../shared/playback'
 
 export interface PlannerDeps {
@@ -48,7 +48,7 @@ export class PlaybackLaunchPlanner {
     if (request.action === 'restart' || request.action === 'playNext' || request.action === 'playPrevious') {
       return { ok: true, result: 'ready', item, url, kind, resumePosition: 0 }
     }
-    const resumePosition = getResumePosition(item, this.deps.resumePlayback())
+    const resumePosition = getResumePosition(item, this.deps.resumePlayback() && !isBlurayDriveMedia(item))
     return { ok: true, result: 'ready', item, url, kind, resumePosition }
   }
 }

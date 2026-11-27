@@ -1,7 +1,12 @@
 import fs from 'fs'
 import path from 'path'
+import { execFile } from 'child_process'
+import { promisify } from 'util'
 import { decodeTextBuffer, decodeUtf8 } from '../util'
-import { cleanMediaText } from '../../shared/types'
+import { cleanMediaText, type LyricsLine } from '../../shared/types'
+import { resolveMediaCommand } from './commands'
+
+const execFileAsync = promisify(execFile)
 
 export interface ParsedTags {
   title?: string
@@ -52,38 +57,51 @@ function syncSafe(buf: Buffer, off: number): number {
   return ((buf[off] & 0x7f) << 21) | ((buf[off + 1] & 0x7f) << 14) | ((buf[off + 2] & 0x7f) << 7) | (buf[off + 3] & 0x7f)
 }
 
+function undoId3Unsync(buf: Buffer): Buffer {
+  const result = Buffer.allocUnsafe(buf.length)
+  let length = 0
+  for (let i = 0; i < buf.length; i++) {
+    result[length++] = buf[i]
+    if (buf[i] === 0xff && buf[i + 1] === 0) i++
+  }
+  return result.subarray(0, length)
+}
+
 function parseId3(buf: Buffer): { frames: Map<string, Buffer>; headerSize: number; extended: boolean } {
   const frames = new Map<string, Buffer>()
   if (buf.length < 10 || buf.toString('ascii', 0, 3) !== 'ID3') return { frames, headerSize: 0, extended: false }
   const ver = buf[3]
   const flags = buf[5]
-  let size = syncSafe(buf, 6)
-  const headerSize = 10 + size
-  let off = 10
-  if (flags & 0x40) {
-    const extSize = syncSafe(buf, off)
-    off += 4 + extSize
-  }
-  const end = off + size
-  const target = ver === 2 ? '32' : '42'
-  while (off + 10 <= end) {
-    const id = buf.toString('ascii', off, off + (target === '32' ? 3 : 4))
-    if (!/^[A-Z0-9]{3,4}$/.test(id) || id === '\u0000\u0000\u0000\u0000') break
-    const bodySize = target === '32' ? ((buf[off + 3] & 0x7f) << 16) | ((buf[off + 4] & 0x7f) << 8) | (buf[off + 5] & 0x7f) : syncSafe(buf, off + 4)
-    const frameOff = off + (target === '32' ? 6 : 10)
-    if (frameOff + bodySize > buf.length) break
-    frames.set(id, buf.subarray(frameOff, frameOff + bodySize))
+  const tagEnd = 10 + syncSafe(buf, 6)
+  const headerSize = tagEnd + (ver === 4 && (flags & 0x10) ? 10 : 0)
+  const extended = ver >= 3 && Boolean(flags & 0x40)
+  if (ver < 2 || ver > 4 || (ver === 2 && flags & 0x40)) return { frames, headerSize, extended }
+  const raw = buf.subarray(10, tagEnd)
+  const tag = ver < 4 && flags & 0x80 ? undoId3Unsync(raw) : raw
+  const idLength = ver === 2 ? 3 : 4
+  const frameHeader = ver === 2 ? 6 : 10
+  let off = 0
+  if (extended && tag.length >= 4) off = ver === 3 ? 4 + tag.readUInt32BE(0) : syncSafe(tag, 0)
+  while (off + frameHeader <= tag.length) {
+    const id = tag.toString('ascii', off, off + idLength)
+    if (!/^[A-Z0-9]{3,4}$/.test(id)) break
+    const bodySize = ver === 2 ? tag.readUIntBE(off + 3, 3) : ver === 3 ? tag.readUInt32BE(off + 4) : syncSafe(tag, off + 4)
+    const frameOff = off + frameHeader
+    if (frameOff + bodySize > tag.length) break
+    const format = ver === 2 ? 0 : tag[off + 9]
+    let body = tag.subarray(frameOff, frameOff + bodySize)
     off = frameOff + bodySize
+    if ((ver === 3 && format & 0xc0) || (ver === 4 && format & 0x0c)) continue
+    if (ver === 4 && ((format & 0x02) || (flags & 0x80))) body = undoId3Unsync(body)
+    if (ver === 3 && format & 0x20) body = body.subarray(1)
+    if (ver === 4) body = body.subarray((format & 0x40 ? 1 : 0) + (format & 1 ? 4 : 0))
+    frames.set(id, body)
   }
-  return { frames, headerSize, extended: false }
+  return { frames, headerSize, extended }
 }
 
 export function decodeUtf16be(buf: Buffer): string {
-  const out: number[] = []
-  for (let i = 0; i + 1 < buf.length; i += 2) {
-    out.push((buf[i] << 8) | buf[i + 1])
-  }
-  return String.fromCharCode(...out).replace(/^\uFEFF/, '').replace(/\u0000/g, '').trim()
+  return new TextDecoder('utf-16be').decode(buf).replace(/\u0000/g, '').trim()
 }
 
 function id3Text(payload: Buffer): string | undefined {
@@ -120,6 +138,47 @@ function id3Lyrics(payload: Buffer): string | undefined {
     if (terminator >= 0) body = body.subarray(terminator + 1)
   }
   return decodeId3Text(body, enc) || undefined
+}
+
+function id3Terminator(payload: Buffer, start: number, encoding: number): number {
+  if (encoding === 0 || encoding === 3) return payload.indexOf(0, start)
+  for (let offset = start; offset + 1 < payload.length; offset += 2) {
+    if (payload[offset] === 0 && payload[offset + 1] === 0) return offset
+  }
+  return -1
+}
+
+function synchronizedId3Lyrics(payload: Buffer): LyricsLine[] {
+  if (payload.length < 7 || payload[0] > 3 || payload[4] !== 2 || ![0, 1].includes(payload[5])) return []
+  const encoding = payload[0]
+  const separator = encoding === 1 || encoding === 2 ? 2 : 1
+  const descriptorEnd = id3Terminator(payload, 6, encoding)
+  if (descriptorEnd < 0) return []
+  let offset = descriptorEnd + separator
+  let littleEndian = payload[6] !== 0xfe || payload[7] !== 0xff
+  let words: NonNullable<LyricsLine['words']> = []
+  const lines: LyricsLine[] = []
+  const finishLine = (endTime?: number) => {
+    if (words.length) lines.push({ time: words[0].time, endTime, text: words.map((word) => word.text).join(''), words })
+    words = []
+  }
+  while (offset < payload.length) {
+    const end = id3Terminator(payload, offset, encoding)
+    if (end < 0 || end + separator + 4 > payload.length) break
+    const bytes = payload.subarray(offset, end)
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) littleEndian = true
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) littleEndian = false
+    const text = new TextDecoder(encoding === 0 ? 'windows-1252' : encoding === 3 ? 'utf-8' : encoding === 1 && littleEndian ? 'utf-16le' : 'utf-16be').decode(bytes)
+    const time = payload.readUInt32BE(end + separator) / 1000
+    offset = end + separator + 4
+    const parts = text.split(/\r\n?|\n/)
+    parts.forEach((part, index) => {
+      if (index > 0) finishLine(time)
+      if (part) words.push({ time, text: part })
+    })
+  }
+  finishLine()
+  return lines
 }
 
 function id3Picture(payload: Buffer): { cover?: Buffer; mime?: string } {
@@ -519,29 +578,38 @@ function probeMp3Duration(p: string, skip: number): number | undefined {
   }
 }
 
-export async function probeEmbeddedLyrics(p: string): Promise<string | undefined> {
+export function embeddedLyricsFromBuffer(head: Buffer): string | LyricsLine[] | undefined {
+  if (head.toString('ascii', 0, 3) === 'ID3') {
+    const { frames } = parseId3(head)
+    const sylt = frames.get('SYLT') ?? frames.get('SLT')
+    const timed = sylt && synchronizedId3Lyrics(sylt)
+    if (timed?.length) return timed
+    const uslt = frames.get('USLT') ?? frames.get('ULT')
+    return uslt && id3Lyrics(uslt)
+  }
+  if (head.toString('ascii', 0, 4) === 'fLaC') {
+    const { comments } = parseFlac(head)
+    return ['SYNCEDLYRICS', 'SYNCED LYRICS', 'LYRICS', 'UNSYNCEDLYRICS', 'UNSYNCED LYRICS']
+      .map((key) => comments.get(key)?.trim()).find(Boolean)
+  }
+  if (head.indexOf('ftyp') >= 0) return parseMp4(head).tags.lyrics
+  return undefined
+}
+
+export async function probeEmbeddedLyrics(p: string): Promise<string | LyricsLine[] | undefined> {
   try {
-    const head = await readHead(p, 1 * 1024 * 1024)
-    if (head.toString('ascii', 0, 3) === 'ID3') {
-      const { frames } = parseId3(head)
-      const uslt = frames.get('USLT')
-      if (uslt) {
-        const text = id3Lyrics(uslt)
-        if (!text) return undefined
-        if (text.includes('[') && text.includes(']')) return text
-        return text
-      }
+    const head = await readHead(p, 1024 * 1024)
+    const tagLength = head.length >= 10 && head.toString('ascii', 0, 3) === 'ID3' ? syncSafe(head, 6) + 10 : 0
+    const native = embeddedLyricsFromBuffer(tagLength > head.length && tagLength <= 16 * 1024 * 1024 ? await readHead(p, tagLength) : head)
+    if (native) return native
+    const { stdout } = await execFileAsync(resolveMediaCommand('ffprobe'), [
+      '-v', 'error', '-show_entries', 'format_tags:stream_tags', '-of', 'json', '-i', p,
+    ], { timeout: 6000, maxBuffer: 2 * 1024 * 1024, windowsHide: true })
+    const result = JSON.parse(stdout) as { format?: { tags?: Record<string, string> }; streams?: Array<{ tags?: Record<string, string> }> }
+    for (const tags of [result.format?.tags, ...(result.streams ?? []).map((stream) => stream.tags)]) {
+      const value = Object.entries(tags ?? {}).find(([key, text]) => /^(?:(?:un)?synced[ _-]?)?(?:lyrics|lyric|uslt)(?:[-_][a-z]{2,3})?$/i.test(key) && text.trim())
+      if (value) return value[1].trim()
     }
-    if (head.toString('ascii', 0, 4) === 'fLaC') {
-      const { comments } = parseFlac(head)
-      return ['LYRICS', 'UNSYNCEDLYRICS', 'UNSYNCED LYRICS', 'SYNCEDLYRICS', 'SYNCED LYRICS']
-        .map((key) => comments.get(key)?.trim()).find(Boolean)
-    }
-    if (head.indexOf('ftyp') >= 0) {
-      const { tags } = parseMp4(head)
-      return tags.lyrics
-    }
-    return undefined
   } catch {
     return undefined
   }

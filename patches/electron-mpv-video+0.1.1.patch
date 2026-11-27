@@ -415,7 +415,6 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
  }
 -//# sourceMappingURL=mpv-video.js.map
 \ No newline at end of file
-
 diff --git a/node_modules/electron-mpv-video/dist/shared/types.d.ts b/node_modules/electron-mpv-video/dist/shared/types.d.ts
 index 1da1aa4..0f90c2e 100644
 --- a/node_modules/electron-mpv-video/dist/shared/types.d.ts
@@ -435,12 +434,8 @@ index 1da1aa4..0f90c2e 100644
 -//# sourceMappingURL=types.d.ts.map
 \ No newline at end of file
 +//# sourceMappingURL=types.d.ts.map
-diff --git a/node_modules/electron-mpv-video/native/mpv-addon/build/Release/libmpv-2.dll b/node_modules/electron-mpv-video/native/mpv-addon/build/Release/libmpv-2.dll
-new file mode 100644
-diff --git a/node_modules/electron-mpv-video/native/mpv-addon/build/Release/mpv_addon.node b/node_modules/electron-mpv-video/native/mpv-addon/build/Release/mpv_addon.node
-new file mode 100644
 diff --git a/node_modules/electron-mpv-video/native/mpv-addon/src/mpv_addon.cc b/node_modules/electron-mpv-video/native/mpv-addon/src/mpv_addon.cc
-index 46deaa6..9318694 100644
+index 46deaa6..a0e20c1 100644
 --- a/node_modules/electron-mpv-video/native/mpv-addon/src/mpv_addon.cc
 +++ b/node_modules/electron-mpv-video/native/mpv-addon/src/mpv_addon.cc
 @@ -132,6 +132,7 @@ class MpvPlayer : public Napi::ObjectWrap<MpvPlayer> {
@@ -488,7 +483,15 @@ index 46deaa6..9318694 100644
  
      if (mode_ == "shared-texture") {
  #if defined(__APPLE__)
-@@ -359,6 +373,19 @@ class MpvPlayer : public Napi::ObjectWrap<MpvPlayer> {
+@@ -307,6 +321,7 @@ class MpvPlayer : public Napi::ObjectWrap<MpvPlayer> {
+       return env.Undefined();
+     }
+     std::string path = info[0].As<Napi::String>().Utf8Value();
++    bluray_source_ = path.rfind("bd://", 0) == 0 || path.rfind("edl://!no_chapters;", 0) == 0;
+     int ret = command({"loadfile", path, "replace"});
+     if (ret < 0) throw_mpv_error(env, "loadfile", ret);
+     return env.Undefined();
+@@ -359,6 +374,19 @@ class MpvPlayer : public Napi::ObjectWrap<MpvPlayer> {
      return env.Undefined();
    }
  
@@ -508,7 +511,74 @@ index 46deaa6..9318694 100644
    Napi::Value SetUpdateCallback(const Napi::CallbackInfo& info) {
      Napi::Env env = info.Env();
      if (update_callback_) {
+@@ -623,6 +651,38 @@ class MpvPlayer : public Napi::ObjectWrap<MpvPlayer> {
+ #endif
+   }
 
++  static Napi::Value node_to_js(Napi::Env env, const mpv_node& node) {
++    switch (node.format) {
++      case MPV_FORMAT_STRING: return Napi::String::New(env, node.u.string ? node.u.string : "");
++      case MPV_FORMAT_FLAG: return Napi::Boolean::New(env, node.u.flag != 0);
++      case MPV_FORMAT_INT64: return Napi::Number::New(env, static_cast<double>(node.u.int64));
++      case MPV_FORMAT_DOUBLE: return Napi::Number::New(env, node.u.double_);
++      case MPV_FORMAT_NODE_ARRAY: {
++        auto result = Napi::Array::New(env, node.u.list->num);
++        for (int i = 0; i < node.u.list->num; ++i) {
++          result.Set(static_cast<uint32_t>(i), node_to_js(env, node.u.list->values[i]));
++        }
++        return result;
++      }
++      case MPV_FORMAT_NODE_MAP: {
++        auto result = Napi::Object::New(env);
++        for (int i = 0; i < node.u.list->num; ++i) {
++          result.Set(node.u.list->keys[i], node_to_js(env, node.u.list->values[i]));
++        }
++        return result;
++      }
++      default: return env.Null();
++    }
++  }
++
++  Napi::Value read_node_property(Napi::Env env, const char* name) {
++    mpv_node node{};
++    if (mpv_get_property(handle_, name, MPV_FORMAT_NODE, &node) < 0) return env.Null();
++    auto value = node_to_js(env, node);
++    mpv_free_node_contents(&node);
++    return value;
++  }
++
+   Napi::Value PollEvents(const Napi::CallbackInfo& info) {
+     Napi::Env env = info.Env();
+     Napi::Array events = Napi::Array::New(env);
+@@ -640,6 +700,20 @@ class MpvPlayer : public Napi::ObjectWrap<MpvPlayer> {
+         item.Set("error", mpv_error_text(event->error));
+       }
+
++      if (bluray_source_ && event->event_id == MPV_EVENT_FILE_LOADED) {
++        auto disc = Napi::Object::New(env);
++        disc.Set("tracks", read_node_property(env, "track-list"));
++        disc.Set("chapters", read_node_property(env, "chapter-list"));
++        disc.Set("duration", read_node_property(env, "duration"));
++        item.Set("data", disc);
++      }
++      if (bluray_source_ && event->event_id == MPV_EVENT_END_FILE && event->data) {
++        const auto* end = static_cast<const mpv_event_end_file*>(event->data);
++        if (end->reason == MPV_END_FILE_REASON_ERROR && end->error < 0) {
++          item.Set("error", mpv_error_text(end->error));
++        }
++      }
++
+       if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->data) {
+         mpv_event_property* prop = static_cast<mpv_event_property*>(event->data);
+         item.Set("name", prop->name ? prop->name : "");
+@@ -1117,6 +1191,7 @@ class MpvPlayer : public Napi::ObjectWrap<MpvPlayer> {
+ #endif
+
+   mpv_handle* handle_ = nullptr;
++  bool bluray_source_ = false;
+   mpv_render_context* render_context_ = nullptr;
+   std::atomic<bool> alive_ = true;
+   Napi::ThreadSafeFunction update_callback_;
 diff --git a/node_modules/electron-mpv-video/dist/renderer/index.js b/node_modules/electron-mpv-video/dist/renderer/index.js
 --- a/node_modules/electron-mpv-video/dist/renderer/index.js
 +++ b/node_modules/electron-mpv-video/dist/renderer/index.js

@@ -24,12 +24,11 @@
    mask draws only the edge, so light never covers labels or intercepts clicks.
    https://developer.mozilla.org/en-US/docs/Web/CSS/mask-composite */
 :root[data-color-theme='classic'] :is(
-  .settings-category-panel, .settings-detail-panel,
   .network-config-form-v2, .network-protocol-rail,
   .media-details-panel
 ) { position: relative; }
 :root[data-color-theme='classic'] :is(
-  .nav-list, .settings-category-panel, .settings-detail-panel,
+  .nav-list,
   .network-config-form-v2, .network-protocol-rail,
   .media-details-panel
 )::before {
@@ -48,17 +47,15 @@
 :root[data-color-theme='classic'] .shell.home-shell .sidebar .nav-list,
 :root[data-color-theme='classic'] .shell.home-shell .sidebar .home-playback-status,
 :root[data-color-theme='classic'] :is(
-  .settings-category-panel, .settings-detail-panel,
   .network-config-form-v2, .network-protocol-rail, .media-details-panel,
   .audio-transport-controls
 ) { box-shadow: var(--tahoe-edge-light), var(--tahoe-grounding) !important; }
 
-:root[data-color-theme='classic'] .audio-play-control { box-shadow: var(--tahoe-edge-light), 0 3px 7px #557b9e14 !important; }
 @media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
   :root[data-color-theme='classic']:not(.reduce-motion) .audio-play-control:active { translate: 0 1px; }
 }
 
-:root[data-color-theme='classic'] :is(.nav-list, .settings-category-panel, .settings-detail-panel, .network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { opacity: .28; }
+:root[data-color-theme='classic'] :is(.nav-list, .network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { opacity: .28; }
 :root[data-color-theme='classic'] .settings-switch { background: var(--surface2); }
 :root[data-color-theme='classic'] .settings-switch.on { background: var(--accent); }
 :root[data-color-theme='classic'] .settings-segmented { background: color-mix(in srgb, var(--bg0) 60%, transparent); }
@@ -87,7 +84,7 @@
   }
 }
 @supports not (mask-composite: exclude) {
-  :root[data-color-theme='classic'] :is(.nav-list, .settings-category-panel, .settings-detail-panel, .network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { display: none; }
+  :root[data-color-theme='classic'] :is(.nav-list, .network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { display: none; }
 }
 
 /* The hero is part of the wallpaper, with no rectangular surface boundary. */

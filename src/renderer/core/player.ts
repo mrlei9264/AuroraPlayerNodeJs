@@ -3,6 +3,11 @@ import { I } from '../../shared/channels'
 import type { Chapter, MediaTrackCatalog, PlayPlan, SessionState, TrackInfo } from '../../shared/types'
 import { PcmSpectrum } from '../audio/pcmSpectrum'
 import { mapFrequencyBands, SPECTRUM_BANDS } from '../audio/frequencyBands'
+import { blurayTrackCatalog } from './blurayTracks'
+
+function usesDiscTracks(plan: PlayPlan | null): boolean {
+  return plan != null && (plan.url.startsWith('bd://') || plan.discChapters != null)
+}
 
 // React Refresh preserves RuntimeProvider's engine ref. Reload when this class
 // changes so playback cannot keep executing methods from the previous module.
@@ -218,7 +223,7 @@ export class PlayerEngine {
     this.volume = normalizeVolume(volume)
     this.muted = muted
     this.speed = normalizeSpeed(speed)
-    this.knownDuration = Number.isFinite(plan.item?.duration) && (plan.item?.duration ?? 0) > 0 ? plan.item!.duration : 0
+    this.knownDuration = usesDiscTracks(plan) ? 0 : Math.max(0, finiteOrZero(plan.item?.duration))
     this.pendingResume = finiteOrZero(plan.resumePosition)
     this.loadedMpvSource = ''
     this.needsMpvOpen = false
@@ -265,7 +270,7 @@ export class PlayerEngine {
       if (plan.kind === 'audio') {
         this.loadAudio(plan, epoch)
       } else if (plan.kind === 'video') {
-        if (plan.item?.id != null) void this.loadTrackCatalog(plan.item.id)
+        if (plan.item?.id != null && !usesDiscTracks(plan)) void this.loadTrackCatalog(plan.item.id)
         if (this.container) void this.openMpvIfNeeded()
         else this.needsMpvOpen = true
       }
@@ -503,7 +508,18 @@ private fallbackToMpvAudio(): void {
     // mid-apply (tracks/resume seek/play) and isCurrent() would abort without
     // markLoaded, leaving the session stuck in loading until the 30s timeout.
     // stopBackends/load/failure paths already clear the task for real teardown.
-    if (detail.type === 'file-loaded') { void this.finishMpvLoad(); return }
+    if (detail.type === 'file-loaded') {
+      if (usesDiscTracks(this.plan)) {
+        const catalog = blurayTrackCatalog(detail.data)
+        if (catalog) {
+          this.knownDuration = catalog.duration ?? 0
+          if (this.plan?.discChapters) catalog.chapters = this.plan.discChapters
+          this.setTrackCatalog(catalog)
+        }
+      }
+      void this.finishMpvLoad()
+      return
+    }
     if (detail.type !== 'property-change') return
     if (this.ended) return
     switch (detail.name) {
@@ -639,10 +655,16 @@ private fallbackToMpvAudio(): void {
 
   private async applySelectedTracks(): Promise<void> {
     await Promise.all([
-      this.setMpvProperty('vid', this.mpvAudio ? 'no' : this.detectedTracks.video.length ? String(this.selectedVideoTrack + 1) : 'auto'),
-      this.setMpvProperty('aid', this.detectedTracks.audio.length ? String(this.selectedAudioTrack + 1) : 'auto'),
-      this.setMpvProperty('sid', this.selectedSubtitleTrack < 0 ? 'no' : String(this.selectedSubtitleTrack + 1))
+      this.setMpvProperty('vid', this.mpvAudio ? 'no' : this.mpvTrackValue(this.detectedTracks.video, this.selectedVideoTrack)),
+      this.setMpvProperty('aid', this.mpvTrackValue(this.detectedTracks.audio, this.selectedAudioTrack)),
+      this.setMpvProperty('sid', this.selectedSubtitleTrack < 0 ? 'no' : this.mpvTrackValue(this.detectedTracks.subtitles, this.selectedSubtitleTrack))
     ])
+  }
+
+  private mpvTrackValue(tracks: TrackInfo[], index: number): string {
+    const track = tracks[index]
+    if (!track) return 'auto'
+    return String(usesDiscTracks(this.plan) ? track.id : index + 1)
   }
 
   private async setMpvProperty(name: MpvProperty, value: string): Promise<void> {
@@ -659,7 +681,7 @@ private fallbackToMpvAudio(): void {
       const value = await window.aurora.invoke(I.mediaTracks, mediaId)
       if (epoch !== this.trackEpoch || this.plan?.item?.id !== mediaId) return
       const raw = value as Partial<MediaTrackCatalog> | null
-      this.detectedTracks = {
+      this.setTrackCatalog({
         video: Array.isArray(raw?.video) ? raw.video as TrackInfo[] : [],
         audio: Array.isArray(raw?.audio) ? raw.audio as TrackInfo[] : [],
         subtitles: Array.isArray(raw?.subtitles) ? raw.subtitles as TrackInfo[] : [],
@@ -669,16 +691,18 @@ private fallbackToMpvAudio(): void {
         pixelFormat: String(raw?.pixelFormat ?? ''), colorSpace: String(raw?.colorSpace ?? ''),
         colorTransfer: String(raw?.colorTransfer ?? ''), colorPrimaries: String(raw?.colorPrimaries ?? ''),
         bitDepth: Number(raw?.bitDepth) || 0, hdrType: String(raw?.hdrType ?? '')
-      }
-      const defaultVideo = this.detectedTracks.video.findIndex((track) => track.default)
-      const defaultAudio = this.detectedTracks.audio.findIndex((track) => track.default)
-      this.selectedVideoTrack = defaultVideo >= 0 ? defaultVideo : 0
-      this.selectedAudioTrack = defaultAudio >= 0 ? defaultAudio : 0
-      this.ev.onTracks?.(this.detectedTracks)
-      if (this.session.loaded) this.runCommand(() => this.applySelectedTracks())
+      })
     } catch {
       if (epoch === this.trackEpoch) this.ev.onTracks?.({ ...EMPTY_TRACKS })
     }
+  }
+
+  private setTrackCatalog(catalog: MediaTrackCatalog): void {
+    this.detectedTracks = catalog
+    this.selectedVideoTrack = Math.max(0, catalog.video.findIndex((track) => track.default))
+    this.selectedAudioTrack = Math.max(0, catalog.audio.findIndex((track) => track.default))
+    this.ev.onTracks?.(catalog)
+    if (this.session.loaded) this.runCommand(() => this.applySelectedTracks())
   }
 
   toggle(): void {
@@ -927,19 +951,19 @@ await player.seek(target)
   selectVideoTrack(index: number): void {
     if (!Number.isFinite(index) || !this.detectedTracks.video.length) return
     this.selectedVideoTrack = clampTrackIndex(index, this.detectedTracks.video.length)
-    this.runCommand(() => this.setMpvProperty('vid', String(this.selectedVideoTrack + 1)))
+    this.runCommand(() => this.setMpvProperty('vid', this.mpvTrackValue(this.detectedTracks.video, this.selectedVideoTrack)))
   }
 
   selectAudioTrack(index: number): void {
     if (!Number.isFinite(index) || !this.detectedTracks.audio.length) return
     this.selectedAudioTrack = clampTrackIndex(index, this.detectedTracks.audio.length)
-    this.runCommand(() => this.setMpvProperty('aid', String(this.selectedAudioTrack + 1)))
+    this.runCommand(() => this.setMpvProperty('aid', this.mpvTrackValue(this.detectedTracks.audio, this.selectedAudioTrack)))
   }
 
   selectSubtitleTrack(index: number): void {
     if (!Number.isFinite(index) || (index >= 0 && !this.detectedTracks.subtitles.length)) return
     this.selectedSubtitleTrack = index < 0 ? -1 : clampTrackIndex(index, this.detectedTracks.subtitles.length)
-    this.runCommand(() => this.setMpvProperty('sid', this.selectedSubtitleTrack < 0 ? 'no' : String(this.selectedSubtitleTrack + 1)))
+    this.runCommand(() => this.setMpvProperty('sid', this.selectedSubtitleTrack < 0 ? 'no' : this.mpvTrackValue(this.detectedTracks.subtitles, this.selectedSubtitleTrack)))
   }
 
   position(): number {
@@ -1160,7 +1184,7 @@ private updateVideoClockStall(now: number): void {
 
   private failPlayback(message: string): void {
     if (this.session.idle || this.session.phase === 'error') return
-    const playbackError = message || 'Playback error'
+    const playbackError = usesDiscTracks(this.plan) ? `Blu-ray: ${message || 'Playback error'}` : message || 'Playback error'
     console.error('[PlayerEngine] playback failed', { message: playbackError, mediaId: this.session.mediaId, kind: this.session.kind })
     this.clearLoadTimeout()
     // A failed open/decode can already own a native mpv session, GPU resources

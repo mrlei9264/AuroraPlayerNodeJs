@@ -2,6 +2,8 @@ import React, { createContext, useCallback, useContext, useEffect, useLayoutEffe
 import { I, E } from '../../shared/channels'
 import type {
   MediaItem,
+  MediaKind,
+  LocalImportResult,
   QueueEntry,
   Playlist,
   RemoteSource,
@@ -23,11 +25,12 @@ import type {
   UpdateStatus,
   NotificationRecord
 } from '../../shared/types'
+import { classifyFile, displayMediaTitle, isNetworkBlurayMedia } from '../../shared/types'
+import { coverFrameLimit, videoCoverCrop, videoCoverSize, videoCoverTime } from '../../shared/videoCover'
 import type { AppSettingsData } from '../../main/system/settings-types'
 import { initMediaBase, PlayerEngine } from './player'
 import { makeT, playbackErrorKey, type TKey } from './i18n'
 import { buildTheme, injectThemeVars } from './theme'
-import { stopThemeTransition, transitionTheme } from './themeTransition'
 
 export const p = <T,>(channel: string, ...args: unknown[]): Promise<T> =>
   window.aurora.invoke(channel as never, ...args) as Promise<T>
@@ -45,10 +48,23 @@ export interface CtxMenuItem {
 
 export interface ToastItem {
   id: number
+  recordId: string
   kind: 'info' | 'success' | 'error'
   title: string
   message: string
+  createdAt: number
   action?: { label: string; onClick: () => void }
+}
+
+export interface PlaybackPreparation {
+  kind: MediaKind
+  title: string
+  label: TKey
+}
+
+interface ToastOptions {
+  title?: string
+  action?: ToastItem['action']
 }
 
 export interface DialogRequest {
@@ -119,7 +135,8 @@ interface RuntimeApi {
   engine: PlayerEngine
   t: (key: TKey | string, vars?: Record<string, string | number>) => string
   patchSettings: (partial: Partial<AppSettingsData>) => Promise<AppSettingsData>
-  toast: (kind: ToastItem['kind'], message: string, action?: ToastItem['action']) => void
+  toast: (kind: ToastItem['kind'], message: string, options?: ToastOptions) => void
+  dismissToast: (id: number) => void
   pauseToast: (id: number) => void
   resumeToast: (id: number) => void
   clearNotifications: () => Promise<void>
@@ -130,6 +147,9 @@ interface RuntimeApi {
   closeCtxMenu: () => void
   closeDialog: (v: boolean | string | null) => void
   play: (mediaIds: number[], index: number) => Promise<void>
+  preparingPlayback: PlaybackPreparation | null
+  playerScreenShown: (preparation: PlaybackPreparation) => void
+  playRemoteEntry: (sourceId: number, entry: Pick<RemoteEntry, 'name' | 'size'> & { path: string }, disc?: 'iso' | 'bdmv') => Promise<void>
   playQueueEntry: (position: number) => Promise<void>
   retryPlayback: () => Promise<void>
   playNext: () => Promise<void>
@@ -157,7 +177,7 @@ interface RuntimeApi {
   addFolderDialog: () => Promise<void>
   addUrl: (url: string) => Promise<boolean>
   addRemoteMedia: (sourceId: number, entries: { path: string; name: string; size: number }[], notify?: boolean) => Promise<void>
-  removeMedia: (ids: number[]) => Promise<void>
+  removeMedia: (selection: number[] | { missingLocal: Array<Pick<MediaItem, 'id' | 'url'>> }) => Promise<number>
   toggleFavorite: (id: number) => void
   setFavorites: (ids: number[], favorite: boolean) => Promise<void>
   relocate: (id: number) => Promise<boolean>
@@ -202,6 +222,8 @@ interface RuntimeApi {
 
 const RuntimeContext = createContext<RuntimeState & RuntimeApi>(null as never)
 export const useRuntime = (): RuntimeState & RuntimeApi => useContext(RuntimeContext)
+const CoverStagesContext = createContext<ProbeProgress['covers']>({})
+export const useCoverGenerationStage = (mediaId: number) => useContext(CoverStagesContext)[mediaId]
 
 type LibraryRuntimeValue = Pick<RuntimeState, 'settings' | 'library'> &
   Pick<RuntimeApi,
@@ -235,9 +257,15 @@ interface ToastTimer {
 
 export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettingsData | null>(null)
+  const confirmedSettings = useRef<AppSettingsData | null>(null)
+  const pendingSettings = useRef(new Map<symbol, Partial<AppSettingsData>>())
+  const settingsSaveQueue = useRef(Promise.resolve())
+  const applySettingsSnapshot = useCallback((snapshot: AppSettingsData) => {
+    confirmedSettings.current = snapshot
+    setSettings(Object.assign({}, snapshot, ...pendingSettings.current.values()))
+  }, [])
   const settingsRef = useRef(settings)
   useLayoutEffect(() => { settingsRef.current = settings }, [settings])
-  useEffect(() => stopThemeTransition, [])
   const [appIconUrl, setAppIconUrl] = useState<string | null>(null)
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const [library, setLibrary] = useState<MediaItem[]>([])
@@ -247,7 +275,8 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   const [folders, setFolders] = useState<ManagedFolder[]>([])
   const [downloads, setDownloads] = useState<DownloadTask[]>([])
   const [downloadOptions, setDownloadOptions] = useState<DownloadOptions>({ threadCount: 4, speedLimitMbps: 0 })
-  const [probe, setProbe] = useState<ProbeProgress>({ mode: 'single', running: false, current: null, completed: 0, total: 0, percent: 0, canceled: false })
+  const [probe, setProbe] = useState<ProbeProgress>({ covers: {} })
+  const receivedProbeProgress = useRef(false)
   const [nav, setNav] = useState<NavState>({ section: 'home' })
   const playerReturnNavRef = useRef<NavState>({ section: 'home' })
   const [session, setSession] = useState<SessionState>({
@@ -271,6 +300,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   })
   const [tracks, setTracks] = useState<RuntimeState['tracks']>({ video: [], audio: [], subtitles: [], chapters: [], width: 0, height: 0, fps: 0 })
   const [lyrics, setLyrics] = useState<LyricsData | null>(null)
+  const lyricsRequestRef = useRef(0)
   const [win, setWin] = useState<WindowState>({ maximized: false, fullscreen: false })
   const [hud, setHud] = useState<HudStats | null>(null)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ status: 'disabled' })
@@ -280,7 +310,9 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   const [ctxMenu, setCtxMenu] = useState<CtxMenuState | null>(null)
   const toastTimersRef = useRef<Map<number, ToastTimer>>(new Map())
   const libraryProgressRef = useRef({ mediaId: null as number | null, playing: false })
-  const playRequestEpochRef = useRef(0)
+  const [preparingPlayback, setPreparingPlayback] = useState<PlaybackPreparation | null>(null)
+  const activePlayRequest = useRef<{ preparation: PlaybackPreparation | null; show?: (shown: boolean) => void } | null>(null)
+  const navRef = useRef(nav)
   const sessionRef = useRef(session)
   const libraryRef = useRef(library)
   const queueRef = useRef(queue)
@@ -295,14 +327,14 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   if (!engineRef.current) {
     engineRef.current = new PlayerEngine({})
   }
-  const captureLifetime = useRef<AbortController | null>(null)
+  const rendererCaptures = useRef(new Map<string, AbortController>())
   const engine = engineRef.current
   useEffect(() => {
     engine.mount()
-    const controller = new AbortController()
-    captureLifetime.current = controller
+    const captures = rendererCaptures.current
     return () => {
-      controller.abort()
+      for (const controller of captures.values()) controller.abort()
+      captures.clear()
       engine.dispose()
     }
   }, [engine])
@@ -357,16 +389,28 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     else scheduleToast(id, timer.remaining)
   }, [dismissToast, scheduleToast])
 
-  const toast = useCallback((kind: ToastItem['kind'], message: string, action?: ToastItem['action']) => {
+  const toast = useCallback((kind: ToastItem['kind'], message: string, options?: ToastOptions) => {
     const id = toastSeq++
-    const duration = action ? 8000 : 4200
-    const title = t(kind === 'success' ? 'notificationSuccessTitle' : kind === 'error' ? 'notificationErrorTitle' : 'notificationInfoTitle')
-    const record: NotificationRecord = { id: `${Date.now()}-${id}`, kind, title, message, createdAt: Date.now() }
-    setToasts((prev) => [...prev.slice(-4), { id, kind, title, message, action }])
+    const createdAt = Date.now()
+    const recordId = createdAt + '-' + id
+    const title = options?.title || t(kind === 'success' ? 'notificationSuccessTitle' : kind === 'error' ? 'notificationErrorTitle' : 'notificationInfoTitle')
+    const minimumDuration = options?.action ? 9000 : kind === 'error' ? 6800 : 4800
+    const duration = Math.max(minimumDuration, Math.min(12000, 3300 + message.length * 42))
+    const record: NotificationRecord = { id: recordId, kind, title, message, createdAt }
+    setToasts((prev) => [...prev.slice(-4), { id, recordId, kind, title, message, createdAt, action: options?.action }])
     setNotificationHistory((prev) => [record, ...prev].slice(0, 500))
     void p<NotificationRecord>(I.notificationsAppend, record).catch(() => void 0)
     scheduleToast(id, duration)
   }, [scheduleToast, t])
+
+  useEffect(() => {
+    const activeIds = new Set(toasts.map((item) => item.id))
+    for (const [id, timer] of toastTimersRef.current) {
+      if (activeIds.has(id)) continue
+      if (timer.timeoutId != null) window.clearTimeout(timer.timeoutId)
+      toastTimersRef.current.delete(id)
+    }
+  }, [toasts])
 
   const clearNotifications = useCallback(async () => {
     await p(I.notificationsClear)
@@ -416,62 +460,119 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     })
   }, [])
 
+  const cancelPlayRequest = useCallback(() => {
+    const pending = activePlayRequest.current
+    if (!pending) return
+    activePlayRequest.current = null
+    pending.show?.(false)
+    setPreparingPlayback(null)
+    void p(I.playPlanCancel).catch(() => undefined)
+  }, [])
+
   const navigate = useCallback((n: NavState) => {
-    setNav((previous) => {
-      if (n.section === 'player' && previous.section !== 'player') {
-        playerReturnNavRef.current = previous
-      }
-      return n
-    })
+    const previous = navRef.current
+    if (n.section === 'player' && previous.section !== 'player') playerReturnNavRef.current = previous
+    if (n.section !== 'player' && previous.section === 'player') cancelPlayRequest()
+    navRef.current = n
+    setNav(n)
+  }, [cancelPlayRequest])
+
+  const playerScreenShown = useCallback((preparation: PlaybackPreparation) => {
+    const pending = activePlayRequest.current
+    if (pending?.preparation === preparation) pending.show?.(true)
   }, [])
 
-  const patchSettings = useCallback(async (partial: Partial<AppSettingsData>) => {
-    const current = settingsRef.current
-    const changesTheme = current != null && partial.accentIndex !== undefined && partial.accentIndex !== current.accentIndex
-    const update = () => setSettings((prev) => (prev ? { ...prev, ...partial } : prev))
-    if (changesTheme) await transitionTheme(update, partial.reducedMotion ?? current?.reducedMotion ?? false)
-    else update()
-    const updated = await p<AppSettingsData>(I.settingsPatch, partial)
-    setSettings(updated)
-    return updated
-  }, [])
+  const patchSettings = useCallback((partial: Partial<AppSettingsData>) => {
+    const request = Symbol()
+    pendingSettings.current.set(request, partial)
+    setSettings((current) => current ? { ...current, ...partial } : current)
 
-const playRequest = useCallback(
-    async (request: PlayRequest, navigateToPlayer = true): Promise<PlayPlan> => {
-      const requestEpoch = ++playRequestEpochRef.current
-      let plan: PlayPlan
+    // Keep optimistic colors visible while older settings saves are acknowledged.
+    const saved = settingsSaveQueue.current.then(async () => {
       try {
-        plan = await p<PlayPlan>(I.playPlan, request)
-      } catch (error) {
-        if (requestEpoch === playRequestEpochRef.current) toast('error', t(playbackErrorKey(error instanceof Error ? error.message : String(error))))
-        return { ok: false, result: 'invalidRequest', item: null, url: '', kind: 'video', resumePosition: 0 }
+        const snapshot = await p<AppSettingsData>(I.settingsPatch, partial)
+        confirmedSettings.current = snapshot
+        return snapshot
+      } finally {
+        pendingSettings.current.delete(request)
+        const snapshot = confirmedSettings.current
+        if (snapshot) applySettingsSnapshot(snapshot)
       }
-      // A slower availability check must not reopen media after a later play
-      // request has already won.
-      if (requestEpoch !== playRequestEpochRef.current) return plan
-      if (!plan.ok) {
-        if (plan.result === 'localFileMissing') {
-          toast('error', t('playbackMissing'))
-        } else if (plan.result === 'remoteSourceMissing') {
-          toast('error', t('playbackSourceMissing'))
-        } else {
-          toast('error', t('playbackInvalid'))
+    })
+    settingsSaveQueue.current = saved.then(() => undefined, () => undefined)
+    return saved
+  }, [applySettingsSnapshot])
+
+  const playRequest = useCallback(
+    async (
+      target: PlayRequest | (() => Promise<PlayRequest | null>),
+      navigateToPlayer = true,
+      preview?: PlaybackPreparation,
+      errorKey?: TKey
+    ): Promise<void> => {
+      cancelPlayRequest()
+      const previous = navRef.current
+      const openingPlayer = navigateToPlayer && previous.section !== 'player'
+      const item = typeof target === 'function'
+        ? undefined
+        : libraryRef.current.find((entry) => entry.id === target.mediaIds[target.index])
+      const preparation: PlaybackPreparation | null = navigateToPlayer || previous.section === 'player'
+        ? {
+            kind: item?.isAudio ? 'audio' : 'video',
+            title: item ? displayMediaTitle(item.title, item.fileName) : '',
+            label: item && isNetworkBlurayMedia(item) ? 'preparingRemoteBluray'
+              : item && item.protocol !== 'local' ? 'loadingNetworkMedia' : 'buffering',
+            ...preview
+          }
+        : null
+      const pending: NonNullable<typeof activePlayRequest.current> = { preparation }
+      activePlayRequest.current = pending
+      const isCurrent = () => activePlayRequest.current === pending
+      let started = false
+      try {
+        if (preparation) {
+          const shown = new Promise<boolean>((resolve) => { pending.show = resolve })
+          setPreparingPlayback(preparation)
+          if (openingPlayer) navigate({ section: 'player' })
+          if (!await shown || !isCurrent()) return
+          pending.show = undefined
         }
-        return plan
+        const request = typeof target === 'function' ? await target() : target
+        if (!isCurrent()) return
+        if (!request) {
+          toast('error', t(errorKey ?? 'playbackMissing'))
+          return
+        }
+        const plan = await p<PlayPlan>(I.playPlan, request)
+        if (!isCurrent()) return
+        if (!plan.ok) {
+          const discUnavailable = plan.result === 'remoteBlurayUnavailable' || plan.result === 'remoteBlurayImageUnavailable'
+          const key = discUnavailable ? plan.result : plan.result === 'localFileMissing' ? 'playbackMissing'
+            : plan.result === 'remoteSourceMissing' ? 'playbackSourceMissing' : 'playbackInvalid'
+          toast('error', t(key), discUnavailable ? { title: t('playbackError') } : undefined)
+          return
+        }
+        if (request.mediaIds.length > 1) lastPlayListRef.current = request.mediaIds
+        if (plan.item) {
+          const item = plan.item
+          const startedAt = Date.now()
+          setLibrary((items) => items.map((entry) => entry.id === item.id
+            ? { ...entry, lastPlayedAt: startedAt, lastPosition: settingsRef.current?.resumePlayback !== false ? plan.resumePosition : 0, duration: item.duration || entry.duration }
+            : entry))
+        }
+        engine.load(plan, sessionRef.current.volume, sessionRef.current.muted, sessionRef.current.speed)
+        started = true
+      } catch (error) {
+        if (isCurrent()) toast('error', t(errorKey ?? playbackErrorKey(error instanceof Error ? error.message : String(error))))
+      } finally {
+        if (isCurrent()) {
+          activePlayRequest.current = null
+          setPreparingPlayback(null)
+          if (!started && preparation && (openingPlayer || sessionRef.current.idle)) navigate(playerReturnNavRef.current)
+        }
       }
-      if (request.mediaIds.length > 1) lastPlayListRef.current = request.mediaIds
-      if (plan.item) {
-        const item = plan.item
-        const startedAt = Date.now()
-        setLibrary((items) => items.map((entry) => entry.id === item.id
-          ? { ...entry, lastPlayedAt: startedAt, lastPosition: settingsRef.current?.resumePlayback !== false ? plan.resumePosition : 0, duration: item.duration || entry.duration }
-          : entry))
-      }
-      engine.load(plan, sessionRef.current.volume, sessionRef.current.muted, sessionRef.current.speed)
-      if (navigateToPlayer) navigate({ section: 'player' })
-      return plan
     },
-    [engine, navigate, t, toast]
+    [cancelPlayRequest, engine, navigate, t, toast]
   )
 
   const play = useCallback(
@@ -551,6 +652,7 @@ const playRequest = useCallback(
   const playPrevious = useCallback(() => navQueue('previous'), [navQueue])
 
   const togglePlayPause = useCallback(() => {
+    if (activePlayRequest.current?.preparation) return
     if (!session.loaded || session.mediaId == null) {
       const last = library.find((i) => i.lastPlayedAt > 0)
       if (last) void play([last.id], 0)
@@ -570,13 +672,15 @@ const playRequest = useCallback(
   const commitSeek = useCallback(() => engine.commitSeek(), [engine])
 
   const stopPlayback = useCallback(() => {
+    cancelPlayRequest()
     engine.stop()
     // Returning from a player should also restore the normal window frame.
     // Fullscreen is a window state, so unmounting the player alone cannot clear it.
     void p(I.winSetFullscreen, false)
+    lyricsRequestRef.current++
     setLyrics(null)
-    setNav((prev) => (prev.section === 'player' ? playerReturnNavRef.current : prev))
-  }, [engine])
+    if (navRef.current.section === 'player') navigate(playerReturnNavRef.current)
+  }, [cancelPlayRequest, engine, navigate])
 
   const leavePlayer = useCallback(() => {
     if (session.kind !== 'audio' || session.idle || session.mediaId == null) {
@@ -584,8 +688,8 @@ const playRequest = useCallback(
       return
     }
     void p(I.winSetFullscreen, false)
-    setNav((prev) => (prev.section === 'player' ? playerReturnNavRef.current : prev))
-  }, [session.kind, session.idle, session.mediaId, stopPlayback])
+    navigate(playerReturnNavRef.current)
+  }, [navigate, session.kind, session.idle, session.mediaId, stopPlayback])
 
   const setVolume = useCallback(
     (v: number) => {
@@ -688,7 +792,7 @@ const playRequest = useCallback(
     const paths = await p<string[]>(I.dialogsOpenMedia)
     if (paths.length) {
       const added = await p<number>(I.libraryAddPaths, paths)
-      toast('success', t('filesImportedNotification', { count: added }))
+      toast('success', t('filesImportedNotification', { count: added }), { title: t('notificationImportTitle') })
     }
   }, [t, toast])
 
@@ -696,7 +800,7 @@ const playRequest = useCallback(
     const dir = await p<string | null>(I.dialogsOpenFolder)
     if (dir) {
       const added = await p<number>(I.libraryAddPaths, [dir])
-      toast('success', t('filesImportedNotification', { count: added }))
+      toast('success', t('filesImportedNotification', { count: added }), { title: t('notificationImportTitle') })
     }
   }, [t, toast])
 
@@ -721,15 +825,39 @@ const playRequest = useCallback(
         I.libraryAddRemote,
         entries.map((e) => ({ sourceId, sourceName: source.name, protocol: source.protocol, path: e.path, name: e.name, size: e.size }))
       )
-      if (notify) toast('success', t('remoteMediaAddedNotification', { count: entries.length, source: source.name }))
+      if (notify) toast('success', t('remoteMediaAddedNotification', { count: entries.length, source: source.name }), { title: t('notificationImportTitle') })
     },
     [sources, t, toast]
   )
 
-  const removeMedia = useCallback(
-    async (ids: number[]) => {
-      await p(I.libraryRemove, ids)
-      toast('success', t('mediaRemovedNotification', { count: ids.length }), { label: t('undo'), onClick: () => void p(I.libraryUndoRemove) })
+  const playRemoteEntry = useCallback<RuntimeApi['playRemoteEntry']>(async (sourceId, entry, disc) => {
+    const kind = disc ? 'video' : classifyFile(entry.name)
+    if (!kind) return
+    await playRequest(async () => {
+      if (disc) {
+        const id = await p<number | null>(I.libraryAddRemoteBluray, sourceId, entry.path, disc === 'iso')
+        return id == null ? null : { mediaIds: [id], index: 0, action: 'play' }
+      }
+      await addRemoteMedia(sourceId, [entry])
+      const library = await p<MediaItem[]>(I.libraryGet)
+      const item = library.find((entryItem) => entryItem.sourceId === sourceId && entryItem.remotePath === entry.path)
+      return item ? { mediaIds: [item.id], index: 0, action: 'play' } : null
+    }, true, {
+      kind,
+      title: displayMediaTitle('', entry.name),
+      label: disc ? 'preparingRemoteBluray' : 'loadingNetworkMedia'
+    }, disc === 'iso' ? 'remoteBlurayImageUnavailable' : disc ? 'remoteBlurayUnavailable' : undefined)
+  }, [addRemoteMedia, playRequest])
+
+  const removeMedia = useCallback<RuntimeApi['removeMedia']>(
+    async (selection) => {
+      const count = Array.isArray(selection)
+        ? await p<number>(I.libraryRemove, selection)
+        : await p<number>(I.libraryRemoveMissingLocal, selection.missingLocal)
+      if (count > 0) {
+        toast('success', t('mediaRemovedNotification', { count }), { title: t('notificationRemovedTitle'), action: { label: t('undo'), onClick: () => void p(I.libraryUndoRemove) } })
+      }
+      return count
     },
     [t, toast]
   )
@@ -803,7 +931,7 @@ const playRequest = useCallback(
     async (input: RemoteSourceInput, id?: number) => {
       const ok = await p<boolean>(I.sourceSave, input, id ?? null)
       if (ok) {
-        toast('success', t('sourceSavedNotification', { name: input.name }))
+        toast('success', t('sourceSavedNotification', { name: input.name }), { title: t('notificationSourceSavedTitle') })
         await refreshSources()
       } else {
         toast('error', t('connectionFailed'))
@@ -837,7 +965,7 @@ const playRequest = useCallback(
   const startDownload = useCallback(
     async (sourceId: number, remotePath: string, relativePath?: string, notify = true) => {
       const ok = await p<boolean>(I.downloadStart, sourceId, remotePath, relativePath)
-      if (ok && notify) toast('info', t('downloadQueuedNotification', { name: remotePath.split('/').filter(Boolean).pop() ?? remotePath }))
+      if (ok && notify) toast('info', t('downloadQueuedNotification', { name: remotePath.split('/').filter(Boolean).pop() ?? remotePath }), { title: t('notificationDownloadTitle') })
       await refreshDownloads()
     },
     [t, toast]
@@ -879,13 +1007,15 @@ const playRequest = useCallback(
   const playDownloaded = useCallback(async (id: number) => {
     const task = downloads.find((item) => item.id === id)
     if (!task || task.status !== 'completed') return
-    await p(I.libraryAddPaths, [task.localPath])
-    const items = await p<MediaItem[]>(I.libraryGet)
-    setLibrary(items)
-    const item = items.find((candidate) => candidate.url === task.localPath)
-    if (item) await play([item.id], 0)
-    else toast('error', t('playbackMissing'))
-  }, [downloads, play, t, toast])
+    await playRequest(async () => {
+      const { playableFileIds } = await p<LocalImportResult>(I.libraryImportPaths, [task.localPath])
+      return playableFileIds.length ? { mediaIds: playableFileIds, index: 0, action: 'play' } : null
+    }, true, {
+      kind: classifyFile(task.fileName) ?? 'video',
+      title: displayMediaTitle('', task.fileName),
+      label: 'buffering'
+    }, 'playbackMissing')
+  }, [downloads, playRequest])
 
   const addFolder = useCallback(async (path: string) => {
     await p(I.folderAdd, path)
@@ -947,8 +1077,10 @@ const playRequest = useCallback(
   }, [])
 
   const loadLyrics = useCallback(async (mediaId: number, url: string, remote: boolean, sourceId?: number | null, remotePath?: string | null) => {
-    const data = await p<LyricsData | null>(I.lyricsLoad, mediaId, url, remote, sourceId ?? null, remotePath ?? null)
-    setLyrics(data && data.source !== 'none' ? data : null)
+    const request = ++lyricsRequestRef.current
+    setLyrics(null)
+    const data = await p<LyricsData | null>(I.lyricsLoad, mediaId, url, remote, sourceId ?? null, remotePath ?? null).catch(() => null)
+    if (request === lyricsRequestRef.current) setLyrics(data && data.source !== 'none' ? data : null)
     return data
   }, [])
 
@@ -961,7 +1093,7 @@ const playRequest = useCallback(
       await initMediaBase()
       if (!mounted) return
       engine.setVolume(s.playbackVolume)
-      setSettings(s)
+      applySettingsSnapshot(s)
       const [lib, q, pl, src, fld, dls, dlOptions, prb, info, wst, notifications] = await Promise.all([
         p<MediaItem[]>(I.libraryGet),
         p<QueueEntry[]>(I.queueGet),
@@ -983,7 +1115,7 @@ const playRequest = useCallback(
       setFolders(fld)
       setDownloads(dls)
       setDownloadOptions(dlOptions)
-      setProbe(prb)
+      if (!receivedProbeProgress.current) setProbe(prb)
       setAppInfo(info)
       setWin(wst)
       setNotificationHistory((current) => {
@@ -1017,7 +1149,7 @@ const playRequest = useCallback(
       unsubscribe()
       window.removeEventListener('pagehide', persist)
     }
-  }, [engine])
+  }, [engine, applySettingsSnapshot])
 
   // Core callbacks that must always be active (session, tracks, errors, ended)
   useEffect(() => {
@@ -1062,7 +1194,7 @@ const playRequest = useCallback(
       },
       onPlaybackError: (msg) => {
         console.error('[Runtime] playback error', msg)
-        toast('error', t(playbackErrorKey(msg)))
+        toast('error', t(playbackErrorKey(msg)), { title: t('playbackError') })
       },
       onLoaded: () => void 0,
       onBuffering: () => void 0
@@ -1075,7 +1207,7 @@ const playRequest = useCallback(
   // ---- subscriptions ----
   useEffect(() => {
     const unsubs: (() => void)[] = []
-    unsubs.push(window.aurora.on(E.settingsChanged, (s: AppSettingsData) => setSettings(s)))
+    unsubs.push(window.aurora.on(E.settingsChanged, applySettingsSnapshot))
     unsubs.push(window.aurora.on(E.libraryChanged, (items: MediaItem[]) => setLibrary(items)))
     unsubs.push(window.aurora.on(E.queueChanged, (q: QueueEntry[]) => setQueue(q)))
     unsubs.push(window.aurora.on(E.playlistsChanged, (pl: Playlist[]) => setPlaylists(pl)))
@@ -1084,11 +1216,22 @@ const playRequest = useCallback(
     unsubs.push(window.aurora.on(E.folderScanProgress, (prg: { folder: string; phase: string; found: number }) => {
       if (prg.phase === 'done') toast('success', t('libraryScanCompletedNotification'))
     }))
-    unsubs.push(window.aurora.on(E.probeProgress, (prg: ProbeProgress) => setProbe(prg)))
-    unsubs.push(window.aurora.on(E.probeFrameRequested, (payload: { mediaId: number; url: string }) => {
-      void captureVideoCover(payload.url, captureLifetime.current?.signal)
-        .then((coverDataUrl) => p(I.probeResult, payload.mediaId, 0, coverDataUrl))
-        .catch(() => p(I.probeResult, payload.mediaId, 0, null))
+    unsubs.push(window.aurora.on(E.probeProgress, (prg: ProbeProgress) => {
+      receivedProbeProgress.current = true
+      setProbe(prg)
+    }))
+    unsubs.push(window.aurora.on(E.probeFrameRequested, (payload: { mediaId: number; token: string; url: string }) => {
+      const controller = new AbortController()
+      rendererCaptures.current.set(payload.token, controller)
+      void captureVideoCover(payload.url, controller.signal)
+        .then((coverDataUrl) => {
+          if (!controller.signal.aborted) return p(I.probeResult, payload.mediaId, payload.token, coverDataUrl)
+        })
+        .catch(() => undefined)
+        .finally(() => rendererCaptures.current.delete(payload.token))
+    }))
+    unsubs.push(window.aurora.on(E.probeFrameCanceled, ({ token }: { token: string }) => {
+      rendererCaptures.current.get(token)?.abort()
     }))
     unsubs.push(window.aurora.on(E.downloadsChanged, (dls: DownloadTask[]) => {
       setDownloads(dls)
@@ -1097,7 +1240,7 @@ const playRequest = useCallback(
     }))
     unsubs.push(window.aurora.on(E.notify, (n: { kind: string; title: string; message?: string }) => {
       const kind: ToastItem['kind'] = n.kind === 'error' ? 'error' : n.kind === 'success' ? 'success' : 'info'
-      toast(kind, n.message ? `${n.title}: ${n.message}` : n.title)
+      toast(kind, n.message ?? '', { title: n.title })
     }))
     unsubs.push(window.aurora.on(E.hudStats, (h: HudStats) => setHud(h)))
     unsubs.push(window.aurora.on(E.updateStatus, (u: UpdateStatus) => setUpdateStatus(u)))
@@ -1109,11 +1252,11 @@ const playRequest = useCallback(
     unsubs.push(window.aurora.on(E.winState, (w: WindowState) => setWin(w)))
     unsubs.push(window.aurora.on(E.openFiles, (paths: string[]) => {
       void p<number>(I.libraryAddPaths, paths).then((n) => {
-        toast('success', t('filesImportedNotification', { count: n }))
+        toast('success', t('filesImportedNotification', { count: n }), { title: t('notificationImportTitle') })
       })
     }))
     return () => unsubs.forEach((u) => u())
-  }, [toast, t, togglePlayPause, playNext, playPrevious])
+  }, [toast, t, togglePlayPause, playNext, playPrevious, applySettingsSnapshot])
 
   const refreshPlaylists = useCallback(async () => {
     setPlaylists(await p<Playlist[]>(I.playlistsGet))
@@ -1134,6 +1277,7 @@ const playRequest = useCallback(
     engine,
     t,
     toast,
+    dismissToast,
     pauseToast,
     resumeToast,
     clearNotifications,
@@ -1171,6 +1315,7 @@ const playRequest = useCallback(
     addFolderDialog,
     addUrl,
     addRemoteMedia,
+    playRemoteEntry,
     removeMedia,
     toggleFavorite,
     setFavorites,
@@ -1196,6 +1341,8 @@ const playRequest = useCallback(
     retryDownload,
     openDownloadFolder,
     playDownloaded,
+    preparingPlayback,
+    playerScreenShown,
     addFolder,
     removeFolder,
     scanFolder,
@@ -1244,7 +1391,7 @@ const playRequest = useCallback(
       ...api
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [settings, appIconUrl, appInfo, library, queue, playlists, sources, folders, downloads, downloadOptions, probe, nav, session, tracks, lyrics, win, hud, updateStatus, toasts, notificationHistory, dialog, ctxMenu, t, theme]
+    [settings, appIconUrl, appInfo, library, queue, playlists, sources, folders, downloads, downloadOptions, probe, nav, session, preparingPlayback, tracks, lyrics, win, hud, updateStatus, toasts, notificationHistory, dialog, ctxMenu, t, theme]
   )
 
   const libraryValue = useMemo<LibraryRuntimeValue>(() => ({
@@ -1287,7 +1434,9 @@ const playRequest = useCallback(
 
   return (
     <RuntimeContext.Provider value={value}>
-      <LibraryRuntimeContext.Provider value={libraryValue}>{children}</LibraryRuntimeContext.Provider>
+      <LibraryRuntimeContext.Provider value={libraryValue}>
+        <CoverStagesContext.Provider value={probe.covers}>{children}</CoverStagesContext.Provider>
+      </LibraryRuntimeContext.Provider>
     </RuntimeContext.Provider>
   )
 }
@@ -1312,17 +1461,27 @@ async function captureVideoCover(url: string, signal?: AbortSignal): Promise<str
     const capture = () => {
       try {
         if (!video.videoWidth || !video.videoHeight) return done(null)
-        const scale = Math.min(1, 640 / video.videoWidth, 640 / video.videoHeight)
-        const width = Math.max(2, Math.round(video.videoWidth * scale / 2) * 2)
-        const height = Math.max(2, Math.round(video.videoHeight * scale / 2) * 2)
+        const scale = Math.min(1, coverFrameLimit / Math.max(video.videoWidth, video.videoHeight))
+        const width = Math.max(1, Math.round(video.videoWidth * scale))
+        const height = Math.max(1, Math.round(video.videoHeight * scale))
         const canvas = document.createElement('canvas')
         canvas.width = width
         canvas.height = height
-        const context = canvas.getContext('2d')
+        const context = canvas.getContext('2d', { willReadFrequently: true })
         if (!context) return done(null)
         context.drawImage(video, 0, 0, width, height)
-        const data = canvas.toDataURL('image/jpeg', 0.84)
+        const rect = videoCoverCrop(context.getImageData(0, 0, width, height).data, width, height)
+        const output = document.createElement('canvas')
+        const size = videoCoverSize(rect.width, rect.height)
+        output.width = size.width
+        output.height = size.height
+        const outputContext = output.getContext('2d')
+        if (!outputContext) return done(null)
+        outputContext.imageSmoothingQuality = 'high'
+        outputContext.drawImage(canvas, rect.x, rect.y, rect.width, rect.height, 0, 0, size.width, size.height)
+        const data = output.toDataURL('image/jpeg', 0.87)
         canvas.width = canvas.height = 0
+        output.width = output.height = 0
         done(data)
       } catch {
         done(null)
@@ -1336,12 +1495,12 @@ async function captureVideoCover(url: string, signal?: AbortSignal): Promise<str
     video.muted = true
     video.addEventListener('error', () => done(null), { once: true, signal: events.signal })
     video.addEventListener('loadedmetadata', () => {
-      const target = Number.isFinite(video.duration) && video.duration > 0 ? Math.min(10, Math.max(0.2, video.duration * 0.1)) : 0.2
-      video.currentTime = target
+      const target = videoCoverTime(video.duration)
+      if (target > 0) video.currentTime = target
     }, { once: true, signal: events.signal })
     video.addEventListener('seeked', capture, { once: true, signal: events.signal })
     video.addEventListener('loadeddata', () => {
-      if (!Number.isFinite(video.duration) || video.duration <= 0) capture()
+      if (videoCoverTime(video.duration) === 0) capture()
     }, { once: true, signal: events.signal })
     video.src = url
     video.load()

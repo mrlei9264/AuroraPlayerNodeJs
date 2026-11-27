@@ -5,6 +5,7 @@ import SftpClient from 'ssh2-sftp-client'
 import * as http from 'http'
 import * as https from 'https'
 import fs from 'fs'
+import type { Readable } from 'node:stream'
 import type { RemoteProtocol } from '../../shared/types'
 import { getNetworkAgent } from '../system/networkProxy'
 
@@ -182,7 +183,7 @@ export class FtpAdapter implements IRemoteAdapter {
     const pt = new PassThrough()
     const task = this.client.downloadTo(pt, this.fullPath(path), start ?? 0)
     void task.catch((err) => {
-      if (!(err instanceof Error && err.message.includes('550'))) pt.destroy(err as Error)
+      if (!pt.destroyed) pt.destroy(err as Error)
     })
     return { stream: pt, size, contentLength: size !== null && start !== undefined && start > 0 ? Math.max(0, size - start) : size }
   }
@@ -258,7 +259,15 @@ export class WebDavAdapter implements IRemoteAdapter {
       // is still expecting bytes, producing a stall at every chunk boundary.
       // Only cap requests that explicitly provide an end elsewhere upstream.
       const rangeEnd = end ?? Math.max(start, stat.size - 1)
-      stream = this.client.createReadStream(this.fullPath(path), { range: { start, end: rangeEnd } })
+      const rangedStream = this.client.createReadStream(this.fullPath(path), {
+        range: { start, end: rangeEnd },
+        callback: (response) => {
+          const body = response.body as unknown as Readable | null
+          if (rangedStream.destroyed) body?.destroy()
+          else rangedStream.once('close', () => body?.destroy())
+        }
+      })
+      stream = rangedStream
       contentLength = Math.max(0, rangeEnd - start + 1)
     } else {
       stream = this.client.createReadStream(this.fullPath(path))

@@ -2,56 +2,66 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { p, useRuntime } from '../core/runtime'
 import { Icon } from '../core/icons'
 import { coverUrl } from '../core/player'
+import { LiquidGlass, useLiquidGlassScene } from '../shared/liquidGlass'
 import { displayMediaTitle, type MediaItem, type MediaTrackCatalog } from '../../shared/types'
 import { I } from '../../shared/channels'
 import { getResumePosition, isPlaybackComplete } from '../../shared/playback'
 import { AudioArtwork } from './mediaArtwork'
+import { CoverGenerationIndicator } from '../shared/coverGenerationIndicator'
 
 export function HomePage() {
   const { t, library, session, settings, play, addMediaDialog } = useRuntime()
+  const { sceneRef, contentRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
   const resumeEnabled = settings?.resumePlayback ?? true
 
   const playable = useMemo(() => library.filter((item) => !item.isImage && item.sourceAvailable), [library])
   const playbackHistory = useMemo(
     () => playable
-      .filter((item) => item.lastPlayedAt > 0 && (!resumeEnabled || !isPlaybackComplete(item)))
+      .filter((item) => item.lastPlayedAt > 0)
       .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt),
-    [playable, resumeEnabled]
+    [playable]
   )
   const recent = useMemo(() => [...playable].sort((a, b) => b.addedAt - a.addedAt), [playable])
   const featured = useMemo(() => {
     const current = session.mediaId == null ? null : playable.find((item) => item.id === session.mediaId)
-    return current ?? playbackHistory[0] ?? recent.find((item) => !item.isAudio) ?? recent[0] ?? null
-  }, [playbackHistory, playable, recent, session.mediaId])
+    const resumable = resumeEnabled ? playbackHistory.find((item) => !isPlaybackComplete(item)) : playbackHistory[0]
+    return current ?? resumable ?? playbackHistory[0] ?? recent[0] ?? null
+  }, [playbackHistory, playable, recent, resumeEnabled, session.mediaId])
 
   const railItems = playbackHistory.length ? playbackHistory.slice(0, 4) : recent.slice(0, 4)
 
-  if (!featured) {
-    return (
-      <div className="home-page home-page-empty">
-        <button className="cinema-empty cinema-empty-home" onClick={() => void addMediaDialog()}>
-          <Icon name="plus" size={22} />
-          <strong>{t('libraryEmpty')}</strong>
-          <span>{t('addMediaToStart')}</span>
-        </button>
-      </div>
-    )
-  }
-
+  const artwork = featured?.coverPath ? coverUrl(featured.coverPath) : null
   return (
-    <div className="home-page">
-      <HeroMediaPanel key={featured.id} item={featured} onPlay={() => void play([featured.id], 0)} />
+    <div ref={sceneRef} className="home-page prism-home" data-liquid-scene="">
+      <div ref={contentRef} className="prism-home-canvas" aria-hidden="true">
+        {artwork && <img src={artwork} alt="" draggable={false} />}
+      </div>
+      {featured && !featured.isAudio && <CoverGenerationIndicator mediaId={featured.id} />}
 
-      <section className="cinema-rail" aria-labelledby="home-history-title">
-        <div className="cinema-section-head">
-          <h2 id="home-history-title">{playbackHistory.length ? t(resumeEnabled ? 'continueWatching' : 'recentlyPlayed') : t('recentArchives')}</h2>
-        </div>
-        <div className="cinema-card-grid">
-          {railItems.map((item) => (
-            <CinemaCard key={item.id} item={item} featured={item.id === featured.id} onPlay={() => void play([item.id], 0)} />
-          ))}
-        </div>
-      </section>
+      {featured ? (
+        <HeroMediaPanel key={featured.id} item={featured} onPlay={() => void play([featured.id], 0)} />
+      ) : (
+        <section className="prism-home-feature prism-home-empty" aria-labelledby="home-empty-title">
+          <h1 id="home-empty-title">{t('libraryEmpty')}</h1>
+          <p>{t('addMediaToStart')}</p>
+          <button type="button" className="prism-hero-action liquid-surface" onClick={() => void addMediaDialog()}>
+            <LiquidGlass />
+            <Icon name="plus" size={23} />
+            {t('addMedia')}
+          </button>
+        </section>
+      )}
+
+      {railItems.length > 0 && (
+        <aside className="prism-recent" aria-labelledby="home-history-title">
+          <h2 id="home-history-title">{t(playbackHistory.length ? 'recentlyPlayed' : 'recentArchives')}</h2>
+          <div className="prism-recent-list">
+            {railItems.map((item) => (
+              <CinemaCard key={item.id} item={item} featured={item.id === featured?.id} onPlay={() => void play([item.id], 0)} />
+            ))}
+          </div>
+        </aside>
+      )}
     </div>
   )
 }
@@ -60,27 +70,14 @@ function HeroMediaPanel({ item, onPlay }: { item: MediaItem; onPlay: () => void 
   const { t, settings } = useRuntime()
   const title = displayMediaTitle(item.title, item.fileName)
   return (
-    <section className="cinema-hero" aria-label={title}>
-      <div className="cinema-copy">
-        <div className="cinema-title-block">
-          <h1 data-tooltip={title}>{title}</h1>
-          <span className="cinema-title-rule" aria-hidden="true" />
-        </div>
-        <MediaMetadata item={item} />
-        <div className="cinema-actions">
-          <button className="cinema-resume" onClick={onPlay}>
-            <Icon name="play" size={24} />
-            {getResumePosition(item, settings?.resumePlayback ?? true) > 0 ? t('resume') : t('play')}
-          </button>
-        </div>
-      </div>
-      <div className="cinema-hero-art" aria-hidden="true">
-        {item.isAudio
-          ? <AudioArtwork artwork={item.coverPath ? coverUrl(item.coverPath) : null} seed={item.id} variant="hero" className="cinema-audio-artwork" />
-          : item.coverPath
-            ? <img src={coverUrl(item.coverPath)} alt="" draggable={false} />
-            : <span className="cinema-hero-art-fallback"><Icon name="video" size={64} /></span>}
-      </div>
+    <section className="prism-home-feature" aria-labelledby="home-feature-title">
+      <h1 id="home-feature-title" data-tooltip={title}>{title}</h1>
+      <MediaMetadata item={item} />
+      <button type="button" className="prism-hero-action liquid-surface" onClick={onPlay}>
+        <LiquidGlass />
+        <Icon name="play" size={23} />
+        {getResumePosition(item, settings?.resumePlayback ?? true) > 0 ? t('resume') : t('play')}
+      </button>
     </section>
   )
 }
@@ -127,12 +124,13 @@ function CinemaCard({ item, onPlay, featured }: { item: MediaItem; onPlay: () =>
   const title = displayMediaTitle(item.title, item.fileName)
   return (
     <button className={`cinema-card ${featured ? 'is-featured' : ''}`} onClick={onPlay} data-tooltip={title} aria-label={title} aria-current={featured ? 'true' : undefined}>
-      <div className="cinema-card-image">
+      <div className={item.isAudio ? 'cinema-card-image audio-art' : 'cinema-card-image'}>
         {item.isAudio
-          ? <AudioArtwork artwork={item.coverPath ? coverUrl(item.coverPath) : null} seed={item.id} className="cinema-audio-artwork" />
+          ? <AudioArtwork artwork={item.coverPath ? coverUrl(item.coverPath) : null} seed={item.id} thumbnail />
           : item.coverPath
             ? <img src={coverUrl(item.coverPath)} alt="" />
             : <MediaArtworkFallback kind="video" compact />}
+        {!item.isAudio && <CoverGenerationIndicator mediaId={item.id} compact />}
         <div className="cinema-card-play"><Icon name="play" size={20} /></div>
         {resumeEnabled && <div className="cinema-card-track" aria-hidden="true"><i style={{ width: `${progress}%` }} /></div>}
       </div>

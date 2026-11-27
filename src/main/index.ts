@@ -6,13 +6,16 @@ import path from 'path'
 import os from 'os'
 import { pathToFileURL } from 'url'
 import { E, I } from '../shared/channels'
-import type { MediaItem } from '../shared/types'
+import { isBlurayMedia, type MediaItem } from '../shared/types'
 import { openDatabase } from './library/db'
 import { LibraryRepository } from './library/repository'
 import { LibraryController } from './library/controller'
 import { ManagedFolderController } from './library/managedFolders'
 import { QueueController, PlaylistController } from './playback/queue'
 import { PlaybackLaunchPlanner } from './playback/planner'
+import { blurayDevicePath } from './playback/bluray'
+import { prepareRemoteBluray } from './playback/remoteBluray'
+import { prepareLocalBlurayImage, prepareRemoteBlurayImage } from './playback/remoteBlurayImage'
 import { SettingsStore } from './system/settings'
 import { AppSettings } from './system/settings'
 import { Logger, DiagnosticsController, UpdateChecker } from './system/diagnostics'
@@ -168,8 +171,8 @@ function sourceUrlForItem(item: MediaItem): string {
 }
 
 function urlForItem(item: MediaItem): string {
-  const sourceUrl = sourceUrlForItem(item)
-  return sourceUrl
+  if (item.protocol === 'local' && isBlurayMedia(item)) return `bd://longest/${blurayDevicePath(item.url)}`
+  return sourceUrlForItem(item)
 }
 
 async function bootstrap(): Promise<void> {
@@ -236,7 +239,23 @@ async function bootstrap(): Promise<void> {
     broadcast,
     dataPaths.covers,
     (item) => readRemoteTags(remote, item),
-    sourceUrlForItem
+    sourceUrlForItem,
+    async (item, signal) => {
+      if (item.protocol === 'local') {
+        if (!/\.iso$/i.test(item.url)) return null
+        try {
+          return await prepareLocalBlurayImage(item.url, proxy.registerLocalImageClips.bind(proxy), signal)
+        } catch (error) {
+          signal.throwIfAborted()
+          logger.warn('probe', 'Could not read the local Blu-ray image structure', error)
+          return null
+        }
+      }
+      if (item.sourceId == null || !item.remotePath) return null
+      return /\.iso$/i.test(item.remotePath)
+        ? prepareRemoteBlurayImage(remote, proxy.registerTemporaryImageClips.bind(proxy), item.sourceId, item.remotePath, signal)
+        : prepareRemoteBluray(remote, item.sourceId, item.remotePath, signal)
+    }
   )
   probe.init()
   repo.onMediaAdded = (ids) => {
@@ -275,7 +294,6 @@ async function bootstrap(): Promise<void> {
     })
   )
   lyrics = new LyricsService(
-    (title, msg) => broadcast(E.notify, { kind: 'info', title, message: msg }),
     async (sourceId, remotePath) => {
       const result = await remote.openStream(sourceId, remotePath, 0, 256 * 1024)
       if (!result || !result.stream) return null
@@ -325,6 +343,7 @@ async function bootstrap(): Promise<void> {
     playlists: playlistsCtrl,
     planner,
     remote,
+    streamProxy: proxy,
     probe,
     settings: settingsStore,
     logger,
@@ -370,6 +389,7 @@ async function bootstrap(): Promise<void> {
     quitCleanupPromise = (async () => {
       try {
         if (mainWindow) await playbackIpc?.flushPlaybackBeforeClose(mainWindow)
+        probe?.cancel()
         audioSpectrum?.dispose()
         mediaServer.dispose()
         settingsStore.flush()

@@ -1,3 +1,12 @@
+:root {
+  --window-button-width: 48px;
+  --window-button-height: 40px;
+  --window-controls-width: calc(3 * var(--window-button-width));
+  --window-controls-right: 16px;
+  --playback-window-controls-right: 9px;
+  --window-drag-height: 48px;
+}
+
 /* Shared invariant for every minimize/maximize/close button. Layout and icon
    colors remain local to each surface, but no theme may paint a button tile. */
 .window-control-button {
@@ -6,3 +15,10 @@
   box-shadow: none;
   backdrop-filter: none;
 }
+
+#root :is(.tb-controls, .cinematic-window-controls, .audio-window-actions) .window-control-button {
+  width: var(--window-button-width);
+  height: var(--window-button-height);
+}
+
+#root .window-control-button svg { width: 21px; height: 21px; }

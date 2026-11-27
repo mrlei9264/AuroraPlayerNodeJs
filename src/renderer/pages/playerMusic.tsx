@@ -1,9 +1,14 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRuntime } from '../core/runtime'
+import { coverUrl } from '../core/player'
+import { LiquidGlass, useLiquidGlassScene } from '../shared/liquidGlass'
+import { ToastHost } from '../shell/notifications'
+import { HudHost } from '../shell/shell'
 import { Icon } from '../core/icons'
 import { I } from '../../shared/channels'
 import { formatTime, isAudioExt, type MediaAudioFeatures } from '../../shared/types'
 import { AudioVisualizerDynamics, type VisualizerAudioFrame } from '../audio/spectrum'
+import { SPECTRUM_BANDS } from '../audio/frequencyBands'
 import { audioVisualizerPaletteForColorTheme } from '../audio/themes'
 import { NetworkMediaLoader } from './networkMediaLoader'
 import { AudioLyrics } from '../audio/lyrics'
@@ -22,12 +27,13 @@ const visualizerOrigin = /^https?:/.test(visualizerUrl) ? new URL(visualizerUrl)
 
 export function MusicPlayerPage() {
   const {
-    t, session, library, lyrics, theme, settings, engine, appIconUrl,
+    t, session, preparingPlayback, library, lyrics, theme, settings, engine, appIconUrl,
     togglePlayPause, playPrevious, playNext, setVolume, toggleMute, seek,
     setRepeat, setShuffle, loadLyrics, leavePlayer, retryPlayback, beginSeek, commitSeek,
     windowMinimize, windowMaximizeToggle, windowClose, win
   } = useRuntime()
   const visualizerRef = useRef<HTMLIFrameElement>(null)
+  const { sceneRef, contentRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
   const [visualizerDynamics] = useState(() => new AudioVisualizerDynamics())
   const pendingSpectrumRef = useRef<VisualizerAudioFrame | null>(null)
   const playingRef = useRef(false)
@@ -36,9 +42,10 @@ export function MusicPlayerPage() {
   const [visualizerReady, setVisualizerReady] = useState(false)
   const [audioFeatures, setAudioFeatures] = useState<MediaAudioFeatures | null>(null)
 
-  const item = library.find((candidate) => candidate.id === session.mediaId)
+  const preparing = preparingPlayback !== null
+  const item = preparing ? undefined : library.find((candidate) => candidate.id === session.mediaId)
   const fallbackTitle = displayFileName(item?.fileName)
-  const title = displayMediaText(item?.title) || fallbackTitle || t('unknown')
+  const title = preparingPlayback?.title || displayMediaText(item?.title) || fallbackTitle || t('unknown')
   const fileTitle = fallbackTitle || title
   const artist = item?.artist || t('unknown')
   const duration = session.duration || item?.duration || 0
@@ -59,12 +66,12 @@ export function MusicPlayerPage() {
   useEffect(() => {
     let current = true
     setAudioFeatures(null)
-    if (session.mediaId == null) return () => { current = false }
+    if (preparing || session.mediaId == null) return () => { current = false }
     void window.aurora.invoke(I.mediaAudioFeatures, session.mediaId)
       .then((value) => { if (current) setAudioFeatures(value as MediaAudioFeatures) })
       .catch(() => { if (current) setAudioFeatures(null) })
     return () => { current = false }
-  }, [session.mediaId])
+  }, [preparing, session.mediaId])
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -92,7 +99,7 @@ export function MusicPlayerPage() {
     const frame = visualizerRef.current?.contentWindow
     const pending = pendingSpectrumRef.current
     if (frame && pending) {
-      frame.postMessage({ type: 'aurora-audio-spectrum', ...pending, beat: 0, pulse: 0 }, visualizerOrigin)
+      frame.postMessage({ type: 'aurora-audio-spectrum', ...pending, beat: 0 }, visualizerOrigin)
       pendingSpectrumRef.current = null
     }
   }, [visualizerReady])
@@ -101,13 +108,13 @@ export function MusicPlayerPage() {
     visualizerDynamics.reset()
     pendingSpectrumRef.current = null
     const frame = visualizerRef.current?.contentWindow
-    frame?.postMessage({ type: 'aurora-audio-spectrum', samples: new Array(128).fill(0), beat: 0, pulse: 0 }, visualizerOrigin)
+    frame?.postMessage({ type: 'aurora-audio-spectrum', samples: new Array<number>(SPECTRUM_BANDS).fill(0), beat: 0 }, visualizerOrigin)
   }, [session.mediaId, visualizerDynamics])
 
   useEffect(() => {
     return engine.onSpectrum((samples) => {
       const audio = visualizerDynamics.process(samples, playingRef.current)
-      if (!beatMotionEnabledRef.current) { audio.beat = 0; audio.pulse = 0 }
+      if (!beatMotionEnabledRef.current) audio.beat = 0
       const frame = visualizerRef.current?.contentWindow
       if (!frame || !visualizerReadyRef.current) {
         pendingSpectrumRef.current = audio
@@ -122,7 +129,7 @@ export function MusicPlayerPage() {
     if (!frame) return
     const properties = {
       palette: { value: visualizerPalette }, showPlayerController: { value: false }, showAlbumCover: { value: false },
-      gridSize: { value: 160 }, audioIntensity: { value: 0.95 }, responseRange: { value: 0.86 },
+      gridSize: { value: 112 }, audioIntensity: { value: 0.95 }, responseRange: { value: 0.86 },
       cameraDistance: { value: 88 }, cameraAngleX: { value: 116 }, cameraAngleY: { value: 24 },
       // Beat detection is shared by both backends; disable the scene's second
       // detector so one drum hit cannot trigger two competing ripple effects.
@@ -171,9 +178,8 @@ export function MusicPlayerPage() {
   }
 
   return (
-    <div className={`music-player immersive-audio-player ${theme.isDark ? 'audio-dark' : 'audio-light'}`} style={rootStyle}>
+    <div ref={sceneRef} data-liquid-scene="" className={`music-player immersive-audio-player ${theme.isDark ? 'audio-dark' : 'audio-light'}`} style={rootStyle}>
       <div className="audio-player-drag-region" />
-      <div className="audio-ambient" aria-hidden="true" />
 
       <div className="audio-window-actions">
         <button type="button" onClick={leavePlayer} aria-label={t('back')} data-tooltip={t('back')}><Icon name="chevronLeft" size={21} /></button>
@@ -183,16 +189,20 @@ export function MusicPlayerPage() {
         <button type="button" className="audio-window-close window-control-button" onClick={windowClose} aria-label={t('close')} data-tooltip={t('close')}><Icon name="close" size={16} /></button>
       </div>
 
-      <div className="audio-visualizer-shell" aria-hidden="true">
-        <iframe ref={visualizerRef} className={visualizerReady ? 'ready' : ''} src={visualizerUrl} title="Audio spectrum visualization" tabIndex={-1} sandbox="allow-scripts allow-same-origin" />
-        <div className="audio-visualizer-scrim" />
+      <div ref={contentRef} className="prism-audio-canvas" aria-hidden="true">
+        <div className="audio-ambient" />
+        {item?.coverPath && <img className="prism-audio-cover" src={coverUrl(item.coverPath)} alt="" draggable={false} />}
+        <div className="audio-visualizer-shell">
+          <iframe ref={visualizerRef} className={visualizerReady ? 'ready' : ''} src={visualizerUrl} title="Audio spectrum visualization" tabIndex={-1} sandbox="allow-scripts allow-same-origin" />
+          <div className="audio-visualizer-scrim" />
+        </div>
       </div>
 
-      {networkMedia && buffering && (
-        <NetworkMediaLoader label={t('loadingNetworkMedia')} bytesPerSecond={session.networkSpeed ?? 0} iconUrl={appIconUrl} />
+      {(preparing || (networkMedia && buffering)) && (
+        <NetworkMediaLoader label={t(preparingPlayback?.label ?? 'loadingNetworkMedia')} bytesPerSecond={session.networkSpeed ?? 0} showSpeed={!preparing} iconUrl={appIconUrl} />
       )}
 
-      {session.phase === 'error' && (
+      {!preparing && session.phase === 'error' && (
         <div className="vp-error audio-playback-error" role="alert">
           <Icon name="alert" size={36} />
           <div className="vp-error-title">{t('playbackError')}</div>
@@ -212,6 +222,7 @@ export function MusicPlayerPage() {
             colors={titleColors}
             fontFamily={titleFontFamily}
             reducedMotion={settings.reducedMotion}
+            enhancedAntialiasing={settings.enhancedAntialiasing}
             snapToProgress={session.paused || session.seeking}
           />
           <div className="audio-artist">{artist}</div>
@@ -235,11 +246,14 @@ export function MusicPlayerPage() {
         />
       </main>
 
-      <section className="audio-control-console" aria-label="Playback controls">
-<div className="audio-progress-row">
+      <HudHost />
+      <ToastHost playback />
+
+      <section className="audio-control-console" aria-label={t('playbackControls')}>
+        <div className="audio-progress-row">
           <span>{formatTime(session.position)}</span>
           <input className="audio-progress-input" type="range" min={0} max={Math.max(duration, 0.01)} step={0.05}
-            value={Math.min(session.position, Math.max(duration, 0.01))} aria-label="Playback progress"
+            value={Math.min(session.position, Math.max(duration, 0.01))} aria-label={t('playbackProgress')}
             onPointerDown={beginSeek}
             onPointerUp={commitSeek}
             onPointerCancel={commitSeek}
@@ -248,7 +262,8 @@ export function MusicPlayerPage() {
           <span>{formatTime(duration)}</span>
         </div>
 
-        <div className="audio-transport-controls">
+        <div className="audio-transport-controls liquid-surface playback-glass">
+          <LiquidGlass />
           <button type="button" className="audio-control-icon audio-skip-control" onPointerUp={releasePointerFocus} onClick={() => void playPrevious()} aria-label={t('previous')} data-tooltip={t('previous')}>
             <Icon name="prev" size={23} strokeWidth={1.55} />
           </button>
@@ -273,7 +288,7 @@ export function MusicPlayerPage() {
 
         <div className="audio-volume-control">
           <span className="audio-volume-value">{Math.round(volume)}%</span>
-          <input type="range" min={0} max={100} value={volume} aria-label="Volume" onChange={(event) => {
+          <input type="range" min={0} max={100} value={volume} aria-label={t('volume')} onChange={(event) => {
             if (session.muted) toggleMute()
             setVolume(Number(event.target.value))
           }} />
@@ -293,12 +308,13 @@ export function MusicPlayerPage() {
   )
 }
 
-function ProgressiveTitleOutline({ title, progress, colors, fontFamily, reducedMotion, snapToProgress }: {
+function ProgressiveTitleOutline({ title, progress, colors, fontFamily, reducedMotion, enhancedAntialiasing, snapToProgress }: {
   title: string
   progress: number
   colors: TitleCanvasColors
   fontFamily: string
   reducedMotion: boolean
+  enhancedAntialiasing: boolean
   snapToProgress: boolean
 }) {
   const normalizedProgress = Math.min(1, Math.max(0, progress / 100))
@@ -345,6 +361,7 @@ function ProgressiveTitleOutline({ title, progress, colors, fontFamily, reducedM
           colors={colors}
           outlineFont={outlineFont}
           reducedMotion={reducedMotion}
+          enhancedAntialiasing={enhancedAntialiasing}
           snapToProgress={snapToProgress}
         />
       )}
@@ -403,7 +420,7 @@ interface TitleGlyphMotionSnapshot {
   animating: boolean
 }
 
-function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlineFont, reducedMotion, snapToProgress }: {
+function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlineFont, reducedMotion, enhancedAntialiasing, snapToProgress }: {
   title: string
   glyphs: TitleGlyph[]
   outlines: Record<number, GlyphContour[]>
@@ -411,6 +428,7 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
   colors: TitleCanvasColors
   outlineFont: string
   reducedMotion: boolean
+  enhancedAntialiasing: boolean
   snapToProgress: boolean
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -436,7 +454,7 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
     const draw = (value: number, now: number, snapLayout = false) => {
       const bounded = Math.min(1, Math.max(0, value))
       displayedProgressRef.current = bounded
-      const metrics = prepareTitleCanvas(canvas)
+      const metrics = prepareTitleCanvas(canvas, enhancedAntialiasing)
       const drawnLength = Math.min(totalOutlineLength, Math.max(0, bounded * totalOutlineLength))
       const motion = resolveTitleGlyphMotion(
         glyphMotionRef,
@@ -482,7 +500,7 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
       cancelAnimationFrame(frame)
       resizeObserver.disconnect()
     }
-  }, [colors, glyphSpans, glyphs, outlineFont, preparedContours, progress, reducedMotion, snapToProgress, title])
+  }, [colors, enhancedAntialiasing, glyphSpans, glyphs, outlineFont, preparedContours, progress, reducedMotion, snapToProgress, title])
 
   return <canvas ref={canvasRef} className="audio-title-canvas" aria-hidden="true" />
 }
@@ -497,10 +515,11 @@ function prepareCanvasContour(contour: GlyphContour, glyphIndex: number): Prepar
   return { points: contour.points, cumulative, length: Math.max(.001, cumulative.at(-1) ?? contour.length), glyphIndex }
 }
 
-function prepareTitleCanvas(canvas: HTMLCanvasElement): TitleCanvasMetrics {
+function prepareTitleCanvas(canvas: HTMLCanvasElement, enhancedAntialiasing: boolean): TitleCanvasMetrics {
   const cssWidth = Math.max(1, canvas.clientWidth)
   const cssHeight = Math.max(1, canvas.clientHeight)
-  const pixelRatio = Math.min(3, Math.max(1, window.devicePixelRatio || 1))
+  const deviceScale = Math.max(1, window.devicePixelRatio || 1)
+  const pixelRatio = Math.min(3, deviceScale * (enhancedAntialiasing ? 1.5 : 1))
   const bitmapWidth = Math.max(1, Math.round(cssWidth * pixelRatio))
   const bitmapHeight = Math.max(1, Math.round(cssHeight * pixelRatio))
   if (canvas.width !== bitmapWidth || canvas.height !== bitmapHeight) {
@@ -628,17 +647,16 @@ function drawTitleCanvas(
   )
   const glyphPositions = titleLayout.glyphs.map((position) => ({ ...position, x: position.x + motion.offset }))
 
-  const outlineColor = colors.outline || '#38d9ff'
+  const outlineColor = colors.outline
   const headColor = colors.head || outlineColor
   const baseColor = colors.base || outlineColor
 
-  // A nearly invisible fill preserves the original title mass while the full
-  // low-energy contour shows the remaining route, as in the visual reference.
+  // Keep the title readable at the start of playback.
   context.save()
   context.font = outlineFont
   context.textBaseline = 'alphabetic'
   context.fillStyle = baseColor
-  context.globalAlpha = .14
+  context.globalAlpha = .60
   glyphs.forEach((glyph, glyphIndex) => {
     const position = glyphPositions[glyphIndex]
     if (glyph.progressIndex === null || !position) return

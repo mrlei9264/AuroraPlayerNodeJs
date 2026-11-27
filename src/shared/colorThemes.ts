@@ -1,4 +1,4 @@
-export type ColorThemeId = 'liquid-glass'
+export type ColorThemeId = 'liquid-glass' | 'twilight'
 
 export interface ColorThemeDefinition {
   /** Persisted preference key, independent of the order in the picker. */
@@ -20,21 +20,41 @@ export const COLOR_THEMES: readonly ColorThemeDefinition[] = [
   {
     index: 1,
     id: 'liquid-glass',
-    name: 'Liquid Glass',
-    nameZh: '液态玻璃',
+    name: 'Aurora Prism',
+    nameZh: '极光棱镜',
     isLight: false,
-    windowBackground: '#040A12',
-    start: '#2691E3',
-    end: '#6DD5FF',
+    windowBackground: '#050C1D',
+    start: '#56F9E2',
+    end: '#D7CDFF',
     palette: {
-      bg0: '#040A12',
-      bg1: '#071526',
-      bg2: '#0B2038',
-      bg3: '#113154',
-      fg0: '#F2F8FC',
-      fg1: '#C1D6EA',
-      fg2: '#7B9CBA',
-      fg3: '#4A6E8F',
+      bg0: '#050C1D',
+      bg1: '#0C1934',
+      bg2: '#152D56',
+      bg3: '#25477A',
+      fg0: '#F8FCFF',
+      fg1: '#E5F3FF',
+      fg2: '#CBDEF9',
+      fg3: '#B3C8E9',
+    },
+  },
+  {
+    index: 12,
+    id: 'twilight',
+    name: 'Twilight Purple',
+    nameZh: '暮霞紫',
+    isLight: false,
+    windowBackground: '#100818',
+    start: '#DCACFF',
+    end: '#FFC29D',
+    palette: {
+      bg0: '#100818',
+      bg1: '#21112F',
+      bg2: '#34194B',
+      bg3: '#552567',
+      fg0: '#FFFAFE',
+      fg1: '#F8EBFC',
+      fg2: '#EFD9F7',
+      fg3: '#DEC4EC',
     },
   },
 ]

@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsPresent } from 'motion/react'
+import { LiquidGlass, useLiquidGlassScene } from '../shared/liquidGlass'
+import { ToastHost } from '../shell/notifications'
+import { HudHost } from '../shell/shell'
 import { useRuntime } from '../core/runtime'
 import { Icon, type IconName } from '../core/icons'
-import { displayMediaTitle, formatTime, type TrackInfo } from '../../shared/types'
+import { displayMediaTitle, formatTime, isBlurayMedia, type TrackInfo } from '../../shared/types'
 import { I } from '../../shared/channels'
 import { NetworkMediaLoader, formatNetworkSpeed } from './networkMediaLoader'
 import { playbackErrorKey } from '../core/i18n'
@@ -27,6 +30,7 @@ export function VideoPlayerPage() {
     t,
     appIconUrl,
     session,
+    preparingPlayback,
     engine,
     library,
     tracks,
@@ -50,7 +54,7 @@ export function VideoPlayerPage() {
     windowClose
   } = useRuntime()
 
-  const stageRef = useRef<HTMLDivElement>(null)
+  const { sceneRef, contentRef: stageRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
   const consoleRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const hintTimerRef = useRef<number | null>(null)
@@ -86,23 +90,30 @@ export function VideoPlayerPage() {
     showHint: (_icon: IconName, _value?: string) => void 0
   })
 
-  const item = library.find((candidate) => candidate.id === session.mediaId)
-  const title = item ? displayMediaTitle(item.title, item.fileName) : t('unknown')
+  const preparing = preparingPlayback !== null
+  const item = preparing ? undefined : library.find((candidate) => candidate.id === session.mediaId)
+  const isBluray = item != null && isBlurayMedia(item)
+  const title = preparingPlayback?.title || (item ? displayMediaTitle(item.title, item.fileName) : t('unknown'))
   const networkMedia = Boolean(item && ((item.sourceId !== null) || item.protocol !== 'local'))
-  const duration = session.duration || item?.duration || 0
   const isVideo = session.kind === 'video'
-  const chapters = tracks.chapters
+  const mediaReady = !preparing && isVideo && session.loaded
+  const duration = mediaReady ? session.duration || item?.duration || 0 : 0
+  const position = mediaReady ? session.position : 0
+  const paused = !mediaReady || session.paused
+  const canSeek = mediaReady && duration > 0
+  const canTogglePlayback = !preparing && (mediaReady || session.idle || session.phase === 'error')
+  const chapters = mediaReady ? tracks.chapters : []
   const activeChapterIndex = chapters.reduce(
-    (current, chapter, index) => chapter.time <= session.position ? index : current,
+    (current, chapter, index) => chapter.time <= position ? index : current,
     -1
   )
   const activeChapter = activeChapterIndex >= 0 ? chapters[activeChapterIndex] : null
   const previewChapterIndex = hoveredChapterIndex ?? focusedChapterIndex
   const chapterFocusIndex = previewChapterIndex ?? Math.max(0, activeChapterIndex)
-  const progress = duration > 0 ? Math.min(100, Math.max(0, (session.position / duration) * 100)) : 0
+  const progress = canSeek ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0
   const qualityFeatures = useMemo(
-    () => buildQualityFeatures(tracks, selectedVideo, selectedAudio),
-    [tracks, selectedVideo, selectedAudio]
+    () => mediaReady ? buildQualityFeatures(tracks, selectedVideo, selectedAudio) : [],
+    [mediaReady, tracks, selectedVideo, selectedAudio]
   )
   const activateQualityFeature = useCallback((feature: QualityFeature) => {
     if (!feature.target) return
@@ -116,8 +127,7 @@ export function VideoPlayerPage() {
   }, [selectAudioTrack, selectVideoTrack])
   const uiLocked = openMenu !== null || focusWithin || dragging
   const showChrome = controlsHover || uiLocked
-  // Keep the controls visible while the player is still discovering tracks.
-  const trackMenus: TrackMenuConfig[] = isVideo ? [
+  const trackMenus = useMemo<TrackMenuConfig[]>(() => isVideo ? [
     {
       kind: 'video',
       icon: 'video',
@@ -142,13 +152,15 @@ export function VideoPlayerPage() {
       selected: selectedSubtitle,
       onSelect: (index) => { setSelectedSubtitle(index); selectSubtitleTrack(index) }
     }
-  ] : []
-  const trackMenu = trackMenus.find((menu) => menu.kind === openMenu)
+  ] : [], [isVideo, selectAudioTrack, selectSubtitleTrack, selectVideoTrack, selectedAudio, selectedSubtitle, selectedVideo, t, tracks.audio, tracks.subtitles, tracks.video])
+  const trackMenu = mediaReady ? trackMenus.find((menu) => menu.kind === openMenu) : undefined
 
   useEffect(() => {
+    setOpenMenu(null)
     setHoveredChapterIndex(null)
     setFocusedChapterIndex(null)
-  }, [session.mediaId])
+    setHint(null)
+  }, [preparing, session.mediaId])
 
   useEffect(() => {
     const defaultVideo = tracks.video.findIndex((track) => track.default)
@@ -160,7 +172,7 @@ export function VideoPlayerPage() {
 
   useEffect(() => {
     let current = true
-    if (session.mediaId == null) return () => { current = false }
+    if (preparing || session.mediaId == null || isBluray) return () => { current = false }
     void window.aurora.invoke(I.mediaPlaybackDuration, session.mediaId)
       .then((value) => {
         const duration = Number(value)
@@ -168,7 +180,7 @@ export function VideoPlayerPage() {
       })
       .catch(() => void 0)
     return () => { current = false }
-  }, [engine, session.mediaId])
+  }, [engine, isBluray, preparing, session.mediaId])
 
   const showHint = useCallback((icon: IconName, value?: string) => {
     if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current)
@@ -184,16 +196,18 @@ export function VideoPlayerPage() {
   }, [])
 
   const togglePlayback = useCallback(() => {
+    if (!canTogglePlayback) return
     togglePlayPause()
-    showHint(session.paused ? 'play' : 'pause')
-  }, [togglePlayPause, session.paused, showHint])
+    showHint(paused ? 'play' : 'pause')
+  }, [canTogglePlayback, paused, showHint, togglePlayPause])
 
   const jump = useCallback((seconds: number) => {
+    if (!canSeek) return
     // Read from the engine so rapid key repeats build on the latest seek target,
     // even before React has rendered the updated session position.
     seek(engine.position() + seconds)
     showHint(seconds > 0 ? 'forward10' : 'rewind10')
-  }, [engine, seek, showHint])
+  }, [canSeek, engine, seek, showHint])
 
   const toggleMutedWithHint = useCallback(() => {
     const nextMuted = !session.muted
@@ -223,9 +237,9 @@ export function VideoPlayerPage() {
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
-    if (isPresent && isVideo && !session.idle) engine.attach(stage, session.muted, session.volume, session.speed)
+    if (isPresent && isVideo && !session.idle && !preparing) engine.attach(stage, session.muted, session.volume, session.speed)
     else engine.detach(stage)
-  }, [engine, isPresent, isVideo, session.idle, session.mediaId, session.muted, session.volume, session.speed])
+  }, [engine, isPresent, isVideo, preparing, session.idle, session.mediaId, session.muted, session.volume, session.speed])
 
   useEffect(() => {
     const stage = stageRef.current
@@ -261,6 +275,8 @@ export function VideoPlayerPage() {
       const state = keyboardStateRef.current
       const actions = keyboardActionsRef.current
       const key = event.key
+      const menu = event.target instanceof Element && event.target.closest('.cinematic-menu-scroll')
+      if (menu && (key === 'ArrowUp' || key === 'ArrowDown')) return
       if (key === 'ArrowLeft' || key === 'ArrowRight') {
         event.preventDefault()
         actions.jump(key === 'ArrowRight' ? 10 : -10)
@@ -310,6 +326,8 @@ export function VideoPlayerPage() {
 
   return (
     <div
+      ref={sceneRef}
+      data-liquid-scene=""
       className={`player-root cinematic-player ${showChrome ? 'show-chrome' : 'hide-chrome'} ${win.fullscreen ? 'is-fullscreen' : ''} ${topHover ? 'show-top-chrome' : 'hide-top-chrome'}`}
       onTouchStart={() => setControlsHover(true)}
       onMouseMove={(event) => {
@@ -331,6 +349,7 @@ export function VideoPlayerPage() {
       <div
         ref={stageRef}
         className="video-stage cinematic-stage"
+        data-video-ready={mediaReady}
         onClick={(event) => {
           if (event.target === event.currentTarget || ['VIDEO', 'CANVAS'].includes((event.target as HTMLElement).tagName)) togglePlayback()
         }}
@@ -359,18 +378,20 @@ export function VideoPlayerPage() {
           </button>
           <h1>{title}</h1>
         </div>
-        <div className="cinematic-meta">
-          <span>{meta}</span>
-          {networkMedia && (
-            <span className="cinematic-network-status">
-              <span className="cinematic-network-speed" data-tooltip={t('networkSpeed')}>{formatNetworkSpeed(session.networkSpeed ?? 0)}</span>
-              <span className="cinematic-buffered" data-tooltip={t('buffered')}>{t('buffered')} {formatBufferedSeconds(session.bufferedSeconds ?? 0)}</span>
-            </span>
-          )}
-          {activeChapter && (
-            <span className="cinematic-current-chapter-name" data-tooltip={activeChapter.title}>{activeChapter.title}</span>
-          )}
-        </div>
+        {mediaReady && (
+          <div className="cinematic-meta">
+            <span>{meta}</span>
+            {networkMedia && (
+              <span className="cinematic-network-status">
+                <span className="cinematic-network-speed" data-tooltip={t('networkSpeed')}>{formatNetworkSpeed(session.networkSpeed ?? 0)}</span>
+                <span className="cinematic-buffered" data-tooltip={t('buffered')}>{t('buffered')} {formatBufferedSeconds(session.bufferedSeconds ?? 0)}</span>
+              </span>
+            )}
+            {activeChapter && (
+              <span className="cinematic-current-chapter-name" data-tooltip={activeChapter.title}>{activeChapter.title}</span>
+            )}
+          </div>
+        )}
         {qualityFeatures.length > 0 && (
           <div className="cinematic-quality-row" aria-label={t('videoQuality')}>
             {qualityFeatures.map((feature) => {
@@ -401,11 +422,11 @@ export function VideoPlayerPage() {
         )}
       </header>
 
-      {buffering && (
+      {(preparing || buffering) && (
         <NetworkMediaLoader
-          label={networkMedia ? t('loadingNetworkMedia') : t('buffering')}
+          label={t(preparingPlayback?.label ?? (networkMedia ? 'loadingNetworkMedia' : 'buffering'))}
           bytesPerSecond={session.networkSpeed ?? 0}
-          showSpeed={networkMedia}
+          showSpeed={!preparing && networkMedia}
           iconUrl={appIconUrl}
         />
       )}
@@ -453,7 +474,7 @@ export function VideoPlayerPage() {
         </nav>
       )}
 
-      {session.phase === 'error' && (
+      {!preparing && session.phase === 'error' && (
         <div className="vp-error">
           <Icon name="alert" size={42} />
           <div className="vp-error-title">{t('playbackError')}</div>
@@ -489,14 +510,15 @@ export function VideoPlayerPage() {
         }}
       >
         <div className="cinematic-timeline">
-          <span className="cinematic-time current">{formatTime(session.position)}</span>
+          <span className="cinematic-time current">{mediaReady ? formatTime(position) : '—'}</span>
           <input
             className="cinematic-seek"
             type="range"
+            disabled={!canSeek}
             min={0}
             max={Math.max(duration, 1)}
             step={0.1}
-            value={Math.min(session.position, Math.max(duration, 1))}
+            value={Math.min(position, Math.max(duration, 1))}
             aria-label={t('seek')}
             data-tooltip={t('seek')}
             style={{ '--vp-progress': `${progress}%` } as React.CSSProperties}
@@ -506,7 +528,7 @@ export function VideoPlayerPage() {
             onBlur={() => { commitSeek(); setDragging(false) }}
             onChange={(event) => seek(Number(event.currentTarget.value))}
           />
-          <span className="cinematic-time total">{formatTime(duration)}</span>
+          <span className="cinematic-time total">{mediaReady ? formatTime(duration) : '—'}</span>
         </div>
 
         <div className="cinematic-lower-row">
@@ -534,13 +556,14 @@ export function VideoPlayerPage() {
           </div>
 
           <div className="cinematic-transport">
-            <button className="seek-ten" type="button" aria-label={t('rewind10')} data-tooltip={t('rewind10')} onClick={() => jump(-10)}>
+            <button className="seek-ten" type="button" disabled={!canSeek} aria-label={t('rewind10')} data-tooltip={t('rewind10')} onClick={() => jump(-10)}>
               <Icon name="rewind10" size={39} strokeWidth={1.45} />
             </button>
-            <button className="cinematic-play" type="button" aria-label={session.paused ? t('play') : t('pause')} data-tooltip={session.paused ? t('play') : t('pause')} onClick={togglePlayback}>
-              <Icon name={session.paused ? 'play' : 'pause'} size={29} strokeWidth={1.4} />
+            <button className="cinematic-play liquid-surface playback-glass" type="button" disabled={!canTogglePlayback} aria-label={paused ? t('play') : t('pause')} data-tooltip={paused ? t('play') : t('pause')} onClick={togglePlayback}>
+              <LiquidGlass />
+              <Icon name={paused ? 'play' : 'pause'} size={29} strokeWidth={1.4} />
             </button>
-            <button className="seek-ten" type="button" aria-label={t('forward10')} data-tooltip={t('forward10')} onClick={() => jump(10)}>
+            <button className="seek-ten" type="button" disabled={!canSeek} aria-label={t('forward10')} data-tooltip={t('forward10')} onClick={() => jump(10)}>
               <Icon name="forward10" size={39} strokeWidth={1.45} />
             </button>
           </div>
@@ -548,7 +571,7 @@ export function VideoPlayerPage() {
           <div className="cinematic-right-cluster">
             <div className="cinematic-utility-group">
               {trackMenus.map(({ kind, icon, label }) => (
-                <ControlButton key={kind} icon={icon} label={label} active={openMenu === kind} menu={kind} onClick={() => toggleMenu(kind)} />
+                <ControlButton key={kind} icon={icon} label={label} disabled={!mediaReady} active={mediaReady && openMenu === kind} menu={kind} onClick={() => toggleMenu(kind)} />
               ))}
               <SpeedControl speed={session.speed} label={t('speed')} open={speedOpen} onClick={() => toggleMenu('speed')} />
               <ControlButton icon={win.fullscreen ? 'fullscreenExit' : 'fullscreen'} label={win.fullscreen ? t('exitFullscreen') : t('fullscreen')} onClick={() => void setFullscreen(!win.fullscreen)} />
@@ -556,6 +579,9 @@ export function VideoPlayerPage() {
           </div>
         </div>
       </div>
+
+      <HudHost />
+      <ToastHost playback />
 
       {trackMenu && (
         <TrackMenu
@@ -572,21 +598,26 @@ export function VideoPlayerPage() {
           menuRef={menuRef}
           speed={session.speed}
           label={t('speed')}
-          onSelect={(nextSpeed) => {
-            setSpeed(nextSpeed)
-            setOpenMenu(null)
-          }}
+          onSelect={setSpeed}
         />
       )}
     </div>
   )
 }
 
-function ControlButton({ icon, label, active = false, menu, onClick }: { icon: IconName; label: string; active?: boolean; menu?: TrackKind; onClick?: () => void }) {
+function ControlButton({ icon, label, active = false, disabled = false, menu, onClick }: {
+  icon: IconName
+  label: string
+  active?: boolean
+  disabled?: boolean
+  menu?: TrackKind
+  onClick?: () => void
+}) {
   return (
     <button
       className={`cinematic-control-btn ${active ? 'active' : ''}`}
       type="button"
+      disabled={disabled}
       aria-label={label}
       aria-pressed={active}
       aria-expanded={menu ? active : undefined}
@@ -607,7 +638,6 @@ function SpeedControl({ speed, label, open, onClick }: { speed: number; label: s
       type="button"
       onClick={onClick}
       aria-label={`${label} ${speed}x`}
-      aria-haspopup="menu"
       aria-expanded={open}
       aria-controls="video-speed-menu"
       data-player-menu-trigger="speed"
@@ -619,62 +649,69 @@ function SpeedControl({ speed, label, open, onClick }: { speed: number; label: s
   )
 }
 
-function SpeedMenu({ menuRef, speed, label, onSelect }: { menuRef: React.RefObject<HTMLDivElement | null>; speed: number; label: string; onSelect: (speed: number) => void }) {
+const SpeedMenu = memo(function SpeedMenu({ menuRef, speed, label, onSelect }: { menuRef: React.RefObject<HTMLDivElement | null>; speed: number; label: string; onSelect: (speed: number) => void }) {
   return (
-    <div ref={menuRef} id="video-speed-menu" className="cinematic-menu cinematic-speed-menu" role="menu" aria-label={label}>
-      {SPEEDS.map((option) => {
-        const selected = option === speed
-        return (
-          <button key={option} type="button" role="menuitemradio" aria-checked={selected} className={selected ? 'active' : ''} onClick={() => onSelect(option)}>
-            <span>{option}×</span>
-            {selected && <Icon name="check" size={17} />}
-          </button>
-        )
-      })}
-    </div>
+    <PlaybackOptionsMenu menuRef={menuRef} id="video-speed-menu" label={label}>
+      {SPEEDS.map((option) => (
+        <PlaybackOption key={option} active={option === speed} label={option + '×'} onClick={() => onSelect(option)} />
+      ))}
+    </PlaybackOptionsMenu>
   )
-}
+})
 
-function TrackMenu({ menuRef, menu, emptyLabel, offLabel }: {
+const TrackMenu = memo(function TrackMenu({ menuRef, menu, emptyLabel, offLabel }: {
   menuRef: React.RefObject<HTMLDivElement | null>
   menu: TrackMenuConfig
   emptyLabel: string
   offLabel: string
 }) {
-  const { kind, icon, label, tracks, selected, onSelect } = menu
+  const { kind, label, tracks, selected, onSelect } = menu
+  return (
+    <PlaybackOptionsMenu menuRef={menuRef} id={`video-${kind}-tracks-menu`} label={label}>
+      {kind === 'subtitle' && <PlaybackOption active={selected < 0} label={offLabel} onClick={() => onSelect(-1)} />}
+      {tracks.map((track, index) => {
+        const title = track.title?.trim() || `${label} ${index + 1}`
+        const detail = formatTrackDetail(track, kind)
+        return (
+          <PlaybackOption key={track.id} active={selected === index} label={title} tooltip={detail ? title + ' · ' + detail : title}
+            onClick={() => onSelect(index)} />
+        )
+      })}
+      {kind !== 'subtitle' && tracks.length === 0 && <div className="cinematic-menu-empty">{emptyLabel}</div>}
+    </PlaybackOptionsMenu>
+  )
+})
+
+function PlaybackOptionsMenu({ menuRef, id, label, children }: {
+  menuRef: React.RefObject<HTMLDivElement | null>
+  id: string
+  label: string
+  children: React.ReactNode
+}) {
+  const optionsRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const viewport = optionsRef.current
+    const current = viewport?.querySelector('[aria-pressed="true"]')
+    if (!viewport || !current) return
+    const bounds = viewport.getBoundingClientRect()
+    const row = current.getBoundingClientRect()
+    if (row.top < bounds.top) viewport.scrollTop += row.top - bounds.top
+    else if (row.bottom > bounds.bottom) viewport.scrollTop += row.bottom - bounds.bottom
+  }, [children])
 
   return (
-    <div ref={menuRef} id={`video-${kind}-tracks-menu`} className="cinematic-menu cinematic-track-menu" role="group" aria-label={label}>
-      <div className="vd-section-title">
-        <span className="vd-section-icon"><Icon name={icon} size={17} /></span>
-        <span>{label}</span>
-        <span className="vd-section-count">{tracks.length}</span>
-      </div>
-      <div className="vd-options">
-        {kind === 'subtitle' && <TrackOption active={selected < 0} label={offLabel} onClick={() => onSelect(-1)} />}
-        {tracks.map((track, index) => (
-          <TrackOption
-            key={track.id}
-            active={selected === index}
-            label={track.title || `${label} ${index + 1}`}
-            detail={formatTrackDetail(track, kind)}
-            onClick={() => onSelect(index)}
-          />
-        ))}
-        {kind !== 'subtitle' && tracks.length === 0 && <div className="vd-empty">{emptyLabel}</div>}
-      </div>
+    <div ref={menuRef} id={id} className="cinematic-menu" role="group" aria-label={label}>
+      <LiquidGlass pane />
+      <div ref={optionsRef} className="cinematic-menu-scroll">{children}</div>
     </div>
   )
 }
 
-function TrackOption({ active, label, detail, onClick }: { active: boolean; label: string; detail?: string; onClick: () => void }) {
+function PlaybackOption({ active, label, tooltip, onClick }: { active: boolean; label: string; tooltip?: string; onClick: () => void }) {
   return (
-    <button className={`vd-item ${active ? 'active' : ''}`} type="button" aria-pressed={active} onClick={onClick}>
-      <span className="vd-copy">
-        <span className="vd-main">{label}</span>
-        {detail && <span className="vd-sub">{detail}</span>}
-      </span>
-      <span className="vd-selection-indicator" aria-hidden="true">{active && <Icon name="check" size={17} />}</span>
+    <button className="cinematic-menu-option" type="button" aria-pressed={active} data-tooltip={tooltip} onClick={onClick}>
+      {label}
     </button>
   )
 }

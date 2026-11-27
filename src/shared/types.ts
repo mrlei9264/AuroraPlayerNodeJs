@@ -22,6 +22,23 @@ export interface MediaItem {
   metaProbed: boolean
 }
 
+export function isNetworkBlurayMedia(item: Pick<MediaItem, 'sourceId' | 'remotePath'>): boolean {
+  return item.sourceId != null && /(?:\.iso|\/index\.bdmv)$/i.test(item.remotePath ?? '')
+}
+
+export function isBlurayMedia(item: Pick<MediaItem, 'protocol' | 'url' | 'sourceId' | 'remotePath'>): boolean {
+  return isNetworkBlurayMedia(item) || (item.protocol === 'local' && /(?:\.iso$|[\\/]BDMV[\\/]index\.bdmv$)/i.test(item.url))
+}
+
+export function isBlurayDriveMedia(item: Pick<MediaItem, 'protocol' | 'url'>): boolean {
+  return item.protocol === 'local' && /^[a-z]:[\\/]BDMV[\\/]index\.bdmv$/i.test(item.url)
+}
+
+export interface LocalImportResult {
+  added: number
+  playableFileIds: number[]
+}
+
 export function cleanMediaText(value: unknown): string {
   const text = typeof value === 'string' ? value.trim() : ''
   if (!text || /[\u0000-\u001f\u007f-\u009f\ufffd]/.test(text)) return ''
@@ -133,6 +150,7 @@ export interface LyricsWord {
 
 export interface LyricsLine {
   time: number
+  endTime?: number
   text: string
   words?: LyricsWord[]
 }
@@ -289,6 +307,8 @@ export type PlayPlanResult =
   | 'invalidRequest'
   | 'localFileMissing'
   | 'remoteSourceMissing'
+  | 'remoteBlurayUnavailable'
+  | 'remoteBlurayImageUnavailable'
 
 export interface PlayPlan {
   ok: boolean
@@ -297,6 +317,7 @@ export interface PlayPlan {
   url: string
   kind: MediaKind
   resumePosition: number
+  discChapters?: Chapter[]
 }
 
 export interface HudStats {
@@ -353,14 +374,10 @@ export interface UpdateStatus {
   message?: string
 }
 
+export type CoverGenerationStage = 'reading' | 'capturing'
+
 export interface ProbeProgress {
-  mode: 'single'
-  running: boolean
-  current: string | null
-  completed: number
-  total: number
-  percent: number
-  canceled: boolean
+  covers: Readonly<Partial<Record<number, CoverGenerationStage>>>
 }
 
 export interface FolderScanProgress {

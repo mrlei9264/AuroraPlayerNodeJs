@@ -10,8 +10,8 @@ export default defineConfig({
   // in Vite's prebundle cache across development restarts.
   optimizeDeps: { exclude: ['electron-mpv-video/renderer'] },
   server: {
-    port: 5173,
-    strictPort: true
+    host: '127.0.0.1',
+    port: 5173
   },
   build: {
     outDir: resolve(__dirname, 'dist/renderer'),

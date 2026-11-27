@@ -2,13 +2,16 @@ import fs from 'fs'
 import path from 'path'
 import { ipcMain } from 'electron'
 import { E, I } from '../../shared/channels'
-import { classifyFile, isMediaExt } from '../../shared/types'
-import type { MediaItem } from '../../shared/types'
+import { classifyFile, isBlurayDriveMedia, isMediaExt } from '../../shared/types'
+import type { LocalImportResult, MediaItem } from '../../shared/types'
 import { LibraryRepository, type MediaRowInput } from './repository'
 import { Logger } from '../system/diagnostics'
+import { resolveBlurayInput } from '../playback/bluray'
+
+type LocalMediaCandidate = Pick<MediaItem, 'id' | 'url'>
 
 export class LibraryController {
-  private undoStack: { ids: number[]; items: MediaItem[]; expiresAt: number }[] = []
+  private undoStack: { items: MediaItem[]; expiresAt: number }[] = []
   private undoCleanupTimer: ReturnType<typeof setTimeout> | null = null
   private availabilityTask: Promise<void> | null = null
   private availabilityIncludesRemote = false
@@ -25,8 +28,11 @@ export class LibraryController {
 
   init(): void {
     ipcMain.handle(I.libraryAddPaths, (_e, paths: string[]) => this.addPaths(paths))
+    ipcMain.handle(I.libraryImportPaths, (_e, paths: unknown) => this.importPaths(paths))
     ipcMain.handle(I.libraryGet, () => this.snapshot())
     ipcMain.handle(I.libraryRefreshAvailability, (_event, includeRemote?: boolean) => this.refreshAvailability(includeRemote !== false))
+    ipcMain.handle(I.libraryFindMissingLocal, () => this.findMissingLocal(this.repo.loadAll()))
+    ipcMain.handle(I.libraryRemoveMissingLocal, (_event, candidates: LocalMediaCandidate[]) => this.removeMissingLocal(candidates))
     ipcMain.handle(I.libraryAddUrl, (_e, url: string) => this.addUrl(url))
     ipcMain.handle(
       I.libraryAddRemote,
@@ -46,23 +52,47 @@ export class LibraryController {
   }
 
   async addPaths(paths: string[]): Promise<number> {
+    return (await this.importPaths(paths)).added
+  }
+
+  async importPaths(paths: unknown): Promise<LocalImportResult> {
     let added = 0
+    const playableFileIds = new Set<number>()
+    if (!Array.isArray(paths)) return { added, playableFileIds: [] }
     const knownUrls = this.repo.loadUrlSet()
     for (const p of paths) {
+      if (typeof p !== 'string' || !p) continue
       try {
         const st = await fs.promises.stat(p)
-        if (st.isDirectory()) added += await this.scanDirectory(p, knownUrls)
-        else if (st.isFile() && isMediaExt(path.extname(p))) {
-          const existed = knownUrls.has(p)
-          if (this.addFile(p, st.size) && !existed) added++
-          knownUrls.add(p)
+        const disc = st.isDirectory() || /\.(?:iso|bdmv)$/i.test(p) ? await resolveBlurayInput(p) : null
+        if (st.isDirectory() && !disc) {
+          added += await this.scanDirectory(p, knownUrls)
+          continue
         }
+        const item = disc ? this.addBluray(disc) : st.isFile() && isMediaExt(path.extname(p)) ? this.addFile(p, st.size) : null
+        if (!item) continue
+        if (!knownUrls.has(item.url)) added++
+        knownUrls.add(item.url)
+        if (st.isFile() && !item.isImage) playableFileIds.add(item.id)
       } catch (err) {
         this.logger.warn('library', `add path failed: ${p}`, err as Error)
       }
     }
     if (added > 0) this.changed()
-    return added
+    return { added, playableFileIds: [...playableFileIds] }
+  }
+
+  private addBluray(disc: NonNullable<Awaited<ReturnType<typeof resolveBlurayInput>>>): MediaItem {
+    return this.repo.findByUrl(disc.url) ?? this.repo.insert({
+      ...disc,
+      isAudio: false,
+      isImage: false,
+      sourceId: null,
+      remotePath: null,
+      protocol: 'local',
+      sourceName: '',
+      sourceAvailable: true,
+    })
   }
 
   addUrl(url: string): MediaItem | null {
@@ -206,16 +236,55 @@ export class LibraryController {
     if (uniqueIds.length && this.repo.setFavorites(uniqueIds, favorite) > 0) this.changed()
   }
 
-  remove(ids: number[]): void {
+  remove(ids: number[]): number {
     this.pruneUndoStack()
-    const items = ids.map((id) => this.repo.findById(id)).filter((x): x is MediaItem => !!x)
-    if (!items.length) return
-    this.undoStack.push({ ids, items: items.map((item) => ({ ...item, coverPath: null, metaProbed: false })), expiresAt: Date.now() + 15_000 })
+    const items = this.repo.findByIds(ids)
+    if (!items.length) return 0
+    this.repo.remove(items.map((item) => item.id))
+    this.undoStack.push({ items: items.map((item) => ({ ...item, coverPath: null, metaProbed: false })), expiresAt: Date.now() + 15_000 })
     while (this.undoStack.length > 5) this.undoStack.shift()
     this.scheduleUndoCleanup()
-    this.repo.remove(ids)
     this.afterRemove(items)
     this.changed()
+    return items.length
+  }
+
+  private async findMissingLocal(items: MediaItem[]): Promise<LocalMediaCandidate[]> {
+    const candidates = items.filter((item) => item.protocol === 'local' && !item.isImage && path.isAbsolute(item.url) && !isBlurayDriveMedia(item))
+    const roots = new Map<string, Promise<boolean>>()
+    const missing: LocalMediaCandidate[] = []
+    let index = 0
+    await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {
+      while (index < candidates.length) {
+        const { id, url } = candidates[index++]
+        const root = path.parse(url).root
+        // A disconnected volume or network share is not evidence of a missing file.
+        if (process.platform === 'win32' && !/^[a-z]:[\\/]$/i.test(root)) continue
+        try {
+          await fs.promises.stat(url)
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') continue
+          let reachable = roots.get(root)
+          if (!reachable) {
+            reachable = fs.promises.stat(root).then((stats) => stats.isDirectory(), () => false)
+            roots.set(root, reachable)
+          }
+          if (await reachable) missing.push({ id, url })
+        }
+      }
+    }))
+    return missing
+  }
+
+  private async removeMissingLocal(candidates: LocalMediaCandidate[]): Promise<number> {
+    const approved = new Map(candidates.map(({ id, url }) => [id, url]))
+    const items = this.repo.findByIds([...approved.keys()]).filter((item) => approved.get(item.id) === item.url)
+    const missing = new Map((await this.findMissingLocal(items)).map(({ id, url }) => [id, url]))
+    const ids = this.repo.findByIds([...missing.keys()])
+      .filter((item) => item.protocol === 'local' && item.url === missing.get(item.id))
+      .map((item) => item.id)
+    return this.remove(ids)
   }
 
   undo(): boolean {

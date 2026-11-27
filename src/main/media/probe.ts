@@ -1,18 +1,21 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { app, ipcMain } from 'electron'
+import { app, ipcMain, nativeImage } from 'electron'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { I, E } from '../../shared/channels'
-import { cleanMediaText, type AudioMetadata, type Chapter, type MediaAudioFeatures, type MediaItem, type MediaTrackCatalog, type ProbeProgress, type TrackInfo } from '../../shared/types'
+import { cleanMediaText, isBlurayMedia, type AudioMetadata, type Chapter, type CoverGenerationStage, type MediaAudioFeatures, type MediaItem, type MediaTrackCatalog, type ProbeProgress, type TrackInfo } from '../../shared/types'
+import { coverFrameLimit, discCoverTimes, videoCoverCrop, videoCoverHasPicture, videoCoverSize, videoCoverTime, type VideoCoverFrame } from '../../shared/videoCover'
 import { LibraryRepository } from '../library/repository'
 import { Logger } from '../system/diagnostics'
 import { probeTags } from './tags'
 import { resolveMediaCommand } from './commands'
+import { blurayDevicePath } from '../playback/bluray'
 
 const execFileAsync = promisify(execFile)
 const PROBE_CACHE_LIMIT = 256
+const MAX_CONCURRENT_PROBES = 3
 
 function musicMetadata(formatTags: Record<string, string> = {}, streamTags: Record<string, string> = {}): AudioMetadata {
   const tags = new Map<string, string>()
@@ -66,6 +69,24 @@ interface EmbeddedMediaMetadata {
   duration?: number
   cover?: Buffer
   coverMime?: string
+}
+
+interface DiscCoverSource {
+  coverFrames: VideoCoverFrame[]
+  dispose?(): void
+}
+
+interface ProbeJob {
+  mediaId: number
+  url: string
+  frames?: VideoCoverFrame[]
+  controller: AbortController
+}
+
+interface AttachedPicture {
+  index: number
+  disposition?: { attached_pic?: number }
+  tags?: { filename?: string }
 }
 
 type FfprobeAudioStream = {
@@ -215,10 +236,10 @@ function audioStreamHasAtmos(stream: FfprobeTrackStream): boolean {
 }
 
 export class MediaProbeService {
-  private pending: Map<number, { mediaId: number; url: string; remote: boolean }> = new Map()
-  private running: number | null = null
-  private canceled = false
-  private progress: ProbeProgress = { mode: 'single', running: false, current: null, completed: 0, total: 0, percent: 0, canceled: false }
+  private pending = new Map<number, ProbeJob>()
+  private running = new Map<number, ProbeJob>()
+  private frameRequests = new Map<number, { token: string; settle: (coverDataUrl: string | null) => void }>()
+  private progress: ProbeProgress = { covers: {} }
   private audioFeatureCache = new Map<number, MediaAudioFeatures>()
   private durationCache = new Map<number, number>()
   private trackCache = new Map<number, MediaTrackCatalog>()
@@ -231,7 +252,8 @@ export class MediaProbeService {
     private broadcast: (channel: string, payload: unknown) => void,
     coverDirectory: string,
     private readRemoteTags: (item: MediaItem) => Promise<{ title?: string; artist?: string; album?: string; duration?: number; cover?: Buffer; coverMime?: string }>,
-    private mediaUrlFor: (item: MediaItem) => string
+    private mediaUrlFor: (item: MediaItem) => string,
+    private resolveDiscCover: (item: MediaItem, signal: AbortSignal) => Promise<DiscCoverSource | null>
   ) {
     this.coverDir = coverDirectory
     fs.mkdirSync(this.coverDir, { recursive: true })
@@ -243,12 +265,11 @@ export class MediaProbeService {
       const ids = Array.isArray(mediaIds) ? mediaIds : [mediaIds]
       for (const id of ids) this.request(id)
     })
-    ipcMain.handle(I.probeResult, (_e, mediaId: number, duration: number, coverDataUrl: string | null) => {
-      this.consumeProbeResult(mediaId, duration, coverDataUrl)
+    ipcMain.handle(I.probeResult, (_e, mediaId: number, token: string, coverDataUrl: string | null) => {
+      const request = this.frameRequests.get(mediaId)
+      if (request && request.token === token) request.settle(coverDataUrl)
     })
-    ipcMain.handle(I.probeCancel, () => {
-      this.canceled = true
-    })
+    ipcMain.handle(I.probeCancel, () => this.cancel())
   }
 
   getCoverPath(mediaId: number): CoverRecord | null {
@@ -293,6 +314,7 @@ export class MediaProbeService {
     if (cached) return cached
     const item = this.repo.findById(mediaId)
     if (!item || item.isImage) return 0
+    if (isBlurayMedia(item)) return item.duration
     const input = item.protocol === 'local' ? item.url : this.mediaUrlFor(item)
     try {
       const { stdout } = await execFileAsync(resolveMediaCommand('ffprobe'), [
@@ -323,6 +345,7 @@ export class MediaProbeService {
     if (cached) return cached
     const item = this.repo.findById(mediaId)
     if (!item || item.isImage) return empty
+    if (isBlurayMedia(item)) return { ...empty, duration: item.duration }
     const input = inputOverride ?? (item.protocol === 'local' ? item.url : this.mediaUrlFor(item))
     try {
       const { stdout } = await execFileAsync(resolveMediaCommand('ffprobe'), [
@@ -411,14 +434,21 @@ export class MediaProbeService {
     }
   }
 
-  request(mediaId: number): boolean {
+  request(mediaId: number, frames?: VideoCoverFrame[]): boolean {
     const item = this.repo.findById(mediaId)
     if (!item || item.isImage) return false
+    const disc = isBlurayMedia(item)
+    if (disc && item.protocol !== 'local' && !frames?.length) return false
     // Import- or playback-triggered probing is a one-shot operation. Manual cover
     // regeneration resets this flag explicitly.
-    if (item.metaProbed) return false
-    if (this.pending.has(mediaId) || this.running === mediaId) return false
-    this.pending.set(mediaId, { mediaId, url: item.url, remote: item.protocol !== 'local' })
+    if (item.metaProbed && (!disc || item.coverPath)) return false
+    return this.enqueueProbe(item, frames)
+  }
+
+  private enqueueProbe(item: MediaItem, frames?: VideoCoverFrame[]): boolean {
+    const mediaId = item.id
+    if (this.pending.has(mediaId) || this.running.get(mediaId)?.controller.signal.aborted === false) return false
+    this.pending.set(mediaId, { mediaId, url: item.url, frames, controller: new AbortController() })
     // Do not let synchronous tag parsing delay the playback planning IPC.
     setImmediate(() => void this.drain())
     return true
@@ -426,11 +456,10 @@ export class MediaProbeService {
 
   regenerateCover(mediaId: number): boolean {
     const item = this.repo.findById(mediaId)
-    if (!item || item.isImage || this.running === mediaId) return false
+    if (!item || item.isImage || this.running.get(mediaId)?.controller.signal.aborted === false) return false
     this.forgetMedia(mediaId)
-    this.removeTemporaryCover(item.coverPath)
-    this.repo.updateFields(mediaId, { metaProbed: false, coverPath: null })
-    const queued = this.request(mediaId)
+    this.repo.updateFields(mediaId, { metaProbed: false })
+    const queued = this.enqueueProbe(item)
     this.emitLibrary(true)
     return queued
   }
@@ -447,124 +476,192 @@ export class MediaProbeService {
   }
 
   cancel(): void {
-    this.canceled = true
     this.pending.clear()
-    this.setProgress({ ...this.progress, running: this.running !== null, canceled: true })
+    for (const job of this.running.values()) job.controller.abort()
+    this.setProgress({ covers: {} })
   }
 
   forgetMedia(mediaId: number): void {
     this.pending.delete(mediaId)
+    this.running.get(mediaId)?.controller.abort()
+    this.setCoverStage(mediaId)
     this.audioFeatureCache.delete(mediaId)
     this.durationCache.delete(mediaId)
     this.trackCache.delete(mediaId)
   }
 
-  private async drain(): Promise<void> {
-    if (this.running !== null) return
-    const next = this.pending.values().next()
-    if (next.done) {
-      this.setProgress({ ...this.progress, running: false })
-      return
+  private drain(): void {
+    for (const [mediaId, job] of this.pending) {
+      if (this.running.size >= MAX_CONCURRENT_PROBES) break
+      if (this.running.has(mediaId)) continue
+      this.pending.delete(mediaId)
+      this.running.set(mediaId, job)
+      void this.runProbe(job)
     }
-    const job = next.value
-    this.pending.delete(job.mediaId)
-    this.running = job.mediaId
-    this.canceled = false
-    this.setProgress({
-      mode: 'single',
-      running: true,
-      current: job.url,
-      completed: 0,
-      total: 1,
-      percent: 0,
-      canceled: false
-    })
+  }
+
+  private async runProbe(job: ProbeJob): Promise<void> {
+    const { signal } = job.controller
     try {
       const item = this.repo.findById(job.mediaId)
-      if (item && !this.canceled) {
+      if (item?.url === job.url && !signal.aborted) {
         if (item.protocol === 'local' && !fs.existsSync(item.url)) {
           this.repo.updateFields(item.id, { sourceAvailable: false, metaProbed: true })
           this.emitLibrary()
-        } else if (item.protocol !== 'local') {
-          const remote = await this.readRemoteTags(item)
-          await this.finishProbe(item, remote)
-          this.emitLibrary(true)
         } else {
-          const tags = await probeTags(job.url)
-          await this.finishProbe(item, tags)
-          this.emitLibrary(true)
+          if (!item.isAudio) this.setCoverStage(item.id, 'reading')
+          const tags = isBlurayMedia(item) ? {}
+            : item.protocol === 'local' ? await probeTags(job.url) : await this.readRemoteTags(item)
+          await this.finishProbe(item, tags, signal, job.frames)
+          if (!signal.aborted) this.emitLibrary(true)
         }
       }
     } catch (err) {
-      this.logger.warn('probe', `probe failed for ${job.url}`, err as Error)
+      if (!signal.aborted) this.logger.warn('probe', `probe failed for ${job.url}`, err as Error)
+    } finally {
+      this.running.delete(job.mediaId)
+      this.setCoverStage(job.mediaId)
+      setImmediate(() => this.drain())
     }
-    this.running = null
-    void this.drain()
   }
 
-  private async finishProbe(item: MediaItem, metadata: EmbeddedMediaMetadata): Promise<void> {
+  private async finishProbe(item: MediaItem, metadata: EmbeddedMediaMetadata, signal: AbortSignal, discFrames?: VideoCoverFrame[]): Promise<void> {
+    signal.throwIfAborted()
     const isVideo = !item.isAudio && !item.isImage
+    const disc = isBlurayMedia(item)
+    const input = disc || item.protocol === 'local' ? item.url : this.mediaUrlFor(item)
     let coverPath: string | null = null
-    if (metadata.cover) coverPath = this.saveCover(item.id, metadata.cover, metadata.coverMime ?? 'image/jpeg')
-    if (!coverPath && isVideo) coverPath = await this.captureVideoFrame(item)
-
-    this.repo.updateFields(item.id, {
-      title: metadata.title ?? item.title,
-      artist: metadata.artist ?? item.artist,
-      album: metadata.album ?? item.album,
-      duration: metadata.duration ?? item.duration,
-      coverPath: coverPath ?? item.coverPath,
-      // Record the attempt even if both capture methods fail. Otherwise every
-      // library refresh immediately starts the same expensive work again.
-      metaProbed: true
-    })
-    if (coverPath && item.coverPath !== coverPath) this.removeTemporaryCover(item.coverPath)
-  }
-
-  private async captureVideoFrame(item: MediaItem): Promise<string | null> {
-    // A new path also invalidates failed <img> loads and decoded thumbnail URLs.
-    const output = path.join(this.coverDir, `${item.id}-${crypto.randomUUID()}.jpg`)
-    const targetSeconds = item.duration > 0 ? Math.min(10, Math.max(0.2, item.duration * 0.1)) : 2
-    const input = item.protocol === 'local' ? item.url : this.mediaUrlFor(item)
-    try {
-      await execFileAsync(resolveMediaCommand('ffmpeg'), [
-        '-hide_banner', '-loglevel', 'error', '-y',
-        '-ss', targetSeconds.toFixed(2), '-i', input,
-        '-frames:v', '1', '-vf', 'scale=640:-2:out_range=full,format=yuvj420p', '-color_range', 'pc', '-q:v', '3', output
-      ], { windowsHide: true, timeout: 45_000, maxBuffer: 1024 * 1024 })
-      if (fs.existsSync(output) && fs.statSync(output).size > 0) return output
-    } catch {
-      // Frame capture failures are expected for unavailable files, unsupported
-      // codecs, and systems without FFmpeg. Continue silently with the renderer
-      // fallback instead of flooding the terminal.
+    let duration = metadata.duration || item.duration
+    if (metadata.cover && !nativeImage.createFromBuffer(metadata.cover).isEmpty()) {
+      coverPath = this.saveCover(item.id, metadata.cover, metadata.coverMime ?? 'image/jpeg')
     }
-    try {
-      fs.rmSync(output, { force: true })
-    } catch {
-      void 0
-    }
-    this.broadcast(E.probeFrameRequested, { mediaId: item.id, url: this.mediaUrlFor(item) })
-    return null
-  }
-
-  private consumeProbeResult(mediaId: number, duration: number, coverDataUrl: string | null): void {
-    const item = this.repo.findById(mediaId)
-    if (!item) return
-    const updates: Partial<Pick<MediaItem, 'duration' | 'metaProbed' | 'coverPath'>> = {}
-    if (duration > 0 && !item.duration) updates.duration = duration
-    if (coverDataUrl) {
-      const [meta, b64] = coverDataUrl.split(',')
-      if (b64) {
-        const mime = (meta.match(/data:(.*?);/) ?? [])[1] ?? 'image/jpeg'
-        const saved = this.saveCover(mediaId, Buffer.from(b64, 'base64'), mime)
-        if (saved) updates.coverPath = saved
+    if (!coverPath && !disc) {
+      const embedded = await this.findAttachedPictures(input, signal)
+      duration ||= embedded.duration
+      for (const picture of embedded.pictures) {
+        signal.throwIfAborted()
+        const image = await this.readCoverImage(input, String(picture.index), signal)
+        if (image.isEmpty()) continue
+        coverPath = this.saveCover(item.id, image.toPNG(), 'image/png')
+        if (coverPath) break
       }
     }
-    updates.metaProbed = true
-    this.repo.updateFields(mediaId, updates)
-    if (updates.coverPath && item.coverPath !== updates.coverPath) this.removeTemporaryCover(item.coverPath)
-    this.emitLibrary(true)
-    this.setProgress({ ...this.progress, running: false, percent: 100 })
+    if (!coverPath && isVideo && !signal.aborted) {
+      if (disc) {
+        coverPath = await this.captureDiscCover(item, signal, discFrames)
+      } else {
+        this.setCoverStage(item.id, 'capturing')
+        coverPath = await this.captureVideoFrame(item.id, { input, time: videoCoverTime(duration) }, signal)
+        if (!coverPath && !signal.aborted) {
+          const data = await this.requestRendererFrame(item, signal)
+          const jpeg = 'data:image/jpeg;base64,'
+          if (typeof data === 'string' && data.startsWith(jpeg)) {
+            coverPath = this.saveCover(item.id, Buffer.from(data.slice(jpeg.length), 'base64'), 'image/jpeg')
+          }
+        }
+      }
+    }
+
+    const current = this.repo.findById(item.id)
+    if (current?.url !== item.url || signal.aborted) {
+      this.removeTemporaryCover(coverPath)
+      return
+    }
+    this.repo.updateFields(item.id, {
+      title: metadata.title ?? current.title,
+      artist: metadata.artist ?? current.artist,
+      album: metadata.album ?? current.album,
+      duration: disc ? current.duration : duration || current.duration,
+      coverPath: coverPath ?? current.coverPath,
+      metaProbed: !disc || coverPath !== null
+    })
+    if (coverPath && current.coverPath !== coverPath) this.removeTemporaryCover(current.coverPath)
+  }
+
+  private async findAttachedPictures(input: string, signal: AbortSignal) {
+    try {
+      const { stdout } = await execFileAsync(resolveMediaCommand('ffprobe'), [
+        '-v', 'error', '-select_streams', 'v',
+        '-show_entries', 'stream=index:stream_disposition=attached_pic:stream_tags=filename:format=duration',
+        '-of', 'json', input
+      ], { windowsHide: true, timeout: 15_000, maxBuffer: 1024 * 1024, signal })
+      const result = JSON.parse(stdout) as { streams?: AttachedPicture[]; format?: { duration?: string } }
+      const pictures = (result.streams ?? []).filter((stream) => stream.disposition?.attached_pic === 1)
+      const isCover = (picture: AttachedPicture) => /^(?:cover|front|folder)\./i.test(picture.tags?.filename ?? '')
+      pictures.sort((a, b) => Number(isCover(b)) - Number(isCover(a)))
+      return { pictures, duration: Number(result.format?.duration) || 0 }
+    } catch {
+      return { pictures: [], duration: 0 }
+    }
+  }
+
+  private async readCoverImage(input: string, stream: string, signal: AbortSignal, seek?: VideoCoverFrame) {
+    const timing = seek ? [...(seek.absoluteTimestamp ? ['-seek_timestamp', '1'] : []), '-ss', seek.time.toFixed(3)] : []
+    const displayHeight = `min(ih,${coverFrameLimit}/max(1,dar))`
+    const filters = seek ? [
+      '-vf', `scale=w='max(1,round(${displayHeight}*dar))':h='max(1,round(${displayHeight}))',setsar=1`
+    ] : []
+    try {
+      const { stdout } = await execFileAsync(resolveMediaCommand('ffmpeg'), [
+        '-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-threads', '2', ...timing, '-i', input, '-map', `0:${stream}`,
+        '-frames:v', '1', ...filters, '-threads', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1'
+      ], { windowsHide: true, timeout: 30_000, maxBuffer: 24 * 1024 * 1024, encoding: 'buffer', signal })
+      return nativeImage.createFromBuffer(stdout)
+    } catch {
+      return nativeImage.createEmpty()
+    }
+  }
+
+  private async captureDiscCover(item: MediaItem, signal: AbortSignal, playbackFrames?: VideoCoverFrame[]): Promise<string | null> {
+    let source: DiscCoverSource | null = null
+    try {
+      if (!playbackFrames?.length) source = await this.resolveDiscCover(item, signal)
+      signal.throwIfAborted()
+      const frames = playbackFrames ?? source?.coverFrames ?? (item.protocol === 'local'
+        ? discCoverTimes(item.duration).map((time) => ({ input: `bluray:${blurayDevicePath(item.url)}`, time })) : [])
+      if (frames.length) this.setCoverStage(item.id, 'capturing')
+      for (const frame of frames) {
+        signal.throwIfAborted()
+        const coverPath = await this.captureVideoFrame(item.id, frame, signal, true)
+        if (coverPath) return coverPath
+      }
+      return null
+    } finally {
+      source?.dispose?.()
+    }
+  }
+
+  private async captureVideoFrame(mediaId: number, frame: VideoCoverFrame, signal: AbortSignal, rejectDark = false): Promise<string | null> {
+    const image = await this.readCoverImage(frame.input, 'V:0', signal, frame)
+    if (signal.aborted || image.isEmpty()) return null
+    const { width, height } = image.getSize()
+    const pixels = image.toBitmap()
+    if (rejectDark && !videoCoverHasPicture(pixels, width, height)) return null
+    const rect = videoCoverCrop(pixels, width, height)
+    const cropped = image.crop(rect)
+    const cover = cropped.resize({ ...videoCoverSize(rect.width, rect.height), quality: 'best' })
+    return this.saveCover(mediaId, cover.toJPEG(87), 'image/jpeg')
+  }
+
+  private requestRendererFrame(item: MediaItem, signal: AbortSignal): Promise<string | null> {
+    const token = crypto.randomUUID()
+    const url = this.mediaUrlFor(item)
+    return new Promise((resolve) => {
+      const settle = (data: string | null) => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+        this.frameRequests.delete(item.id)
+        resolve(data)
+      }
+      const cancel = () => {
+        settle(null)
+        this.broadcast(E.probeFrameCanceled, { token })
+      }
+      const timer = setTimeout(cancel, 35_000).unref()
+      this.frameRequests.set(item.id, { token, settle })
+      signal.addEventListener('abort', cancel, { once: true })
+      this.broadcast(E.probeFrameRequested, { mediaId: item.id, token, url })
+    })
   }
 
   private saveCover(mediaId: number, data: Buffer, mime: string): string | null {
@@ -579,6 +676,14 @@ export class MediaProbeService {
       this.logger.warn('probe', 'cover save failed', err as Error)
       return null
     }
+  }
+
+  private setCoverStage(mediaId: number, stage?: CoverGenerationStage): void {
+    if (this.progress.covers[mediaId] === stage) return
+    const covers = { ...this.progress.covers }
+    if (stage) covers[mediaId] = stage
+    else delete covers[mediaId]
+    this.setProgress({ ...this.progress, covers })
   }
 
   private setProgress(p: ProbeProgress): void {

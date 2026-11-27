@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { glassOverlayRoot, LiquidGlass } from './liquidGlass'
 
 type TooltipTarget = { element: HTMLElement; text: string }
 const TOOLTIP_SELECTOR = '[data-tooltip]'
@@ -10,6 +11,9 @@ export function TooltipHost() {
   const [target, setTarget] = useState<TooltipTarget | null>(null)
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
   const tooltipRef = useRef<HTMLDivElement>(null)
+  const container = target?.element.closest('dialog:modal, .player-root[data-liquid-scene], .music-player[data-liquid-scene]')
+    ?? document.fullscreenElement ?? glassOverlayRoot()
+  const positioning = container === document.body ? 'fixed' : 'absolute'
 
   useEffect(() => {
     let timer = 0
@@ -41,7 +45,9 @@ export function TooltipHost() {
       if (current && event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) return
       if (event.target instanceof Node && current?.contains(event.target)) hide()
     }
-    const focus = (event: FocusEvent) => show(find(event.target), 0)
+    const focus = (event: FocusEvent) => {
+      if (event.target instanceof Element && event.target.matches(':focus-visible')) show(find(event.target), 0)
+    }
     const blur = (event: FocusEvent) => {
       if (event.relatedTarget instanceof Node && current?.contains(event.relatedTarget)) return
       hide()
@@ -75,7 +81,8 @@ export function TooltipHost() {
   useLayoutEffect(() => {
     if (!target || !tooltipRef.current) return
     const anchor = target.element.getBoundingClientRect()
-    const tip = tooltipRef.current.getBoundingClientRect()
+    const tooltip = tooltipRef.current
+    const tip = tooltip.getBoundingClientRect()
     const margin = 8
     const gap = 8
     let left = anchor.left + (anchor.width - tip.width) / 2
@@ -87,11 +94,16 @@ export function TooltipHost() {
     } else if (top + tip.height > window.innerHeight - margin) {
       top = anchor.top - gap - tip.height
     }
-    setPosition({
-      left: Math.max(margin, Math.min(left, window.innerWidth - tip.width - margin)),
-      top: Math.max(margin, Math.min(top, window.innerHeight - tip.height - margin))
-    })
-  }, [target])
+    left = Math.max(margin, Math.min(left, window.innerWidth - tip.width - margin))
+    top = Math.max(margin, Math.min(top, window.innerHeight - tip.height - margin))
+    const parent = positioning === 'absolute' ? tooltip.offsetParent : null
+    if (parent instanceof HTMLElement) {
+      const bounds = parent.getBoundingClientRect()
+      left -= bounds.left + parent.clientLeft - parent.scrollLeft
+      top -= bounds.top + parent.clientTop - parent.scrollTop
+    }
+    setPosition({ left, top })
+  }, [container, positioning, target])
 
   useEffect(() => {
     if (!target) return
@@ -118,9 +130,10 @@ export function TooltipHost() {
   if (!target) return null
   return createPortal(
     <div ref={tooltipRef} id={id} role="tooltip" className="app-tooltip"
-      style={{ left: position?.left ?? 0, top: position?.top ?? 0, visibility: position ? 'visible' : 'hidden' }}>
+      style={{ position: positioning, left: position?.left ?? 0, top: position?.top ?? 0, visibility: position ? 'visible' : 'hidden' }}>
+      <LiquidGlass pane />
       {target.text}
     </div>,
-    document.fullscreenElement ?? document.body
+    container
   )
 }

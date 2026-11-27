@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { glassOverlayRoot, LiquidGlass } from '../shared/liquidGlass'
+import { createPortal } from 'react-dom'
 import { I, E } from '../../shared/channels'
 import type { DownloadTask, MediaItem, VideoPreviewResult } from '../../shared/types'
 import { Icon } from '../core/icons'
@@ -108,6 +110,7 @@ export function MediaVideoPreviews({ item }: { item: MediaItem }) {
     : failed ? result?.error === 'tool-missing' ? copy.missingTool : copy.failed : copy.cancelled
 
   return <section className="media-details-preview-panel" aria-label={copy.title} aria-busy={generating || downloadBusy}>
+    <LiquidGlass pane />
     <div className="media-details-preview-controls">
       <button type="button" disabled={generating || downloadBusy} aria-busy={generating || downloadBusy}
         className={generating || downloadBusy ? 'is-generating' : undefined}
@@ -123,12 +126,13 @@ export function MediaVideoPreviews({ item }: { item: MediaItem }) {
           <img src={image} alt={copy.description} decoding="async" />
         </button>
       : null}
-    {image && <dialog ref={dialogRef} className="media-details-sheet-dialog" aria-label={copy.title}
+    {image && createPortal(<dialog ref={dialogRef} className="media-details-sheet-dialog" aria-label={copy.title}
       onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') { event.preventDefault(); setExpanded(false) } }}
       onCancel={(event) => { event.preventDefault(); setExpanded(false) }}
       onClose={() => setExpanded(false)} onClick={(event) => { if (event.target === event.currentTarget) setExpanded(false) }}>
+      {expanded && <LiquidGlass pane />}
       <header><span>{copy.title}</span><button type="button" aria-label={copy.close} onClick={() => setExpanded(false)} autoFocus><Icon name="close" size={18} /></button></header>
       <div className="media-details-sheet-full"><img src={image} alt={copy.description} /></div>
-    </dialog>}
+    </dialog>, glassOverlayRoot())}
   </section>
 }

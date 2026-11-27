@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import net from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
@@ -207,22 +208,39 @@ async function dev() {
       ...(name === 'main' ? { define: { 'process.env.AURORA_NODE_ENV': '"development"' } } : {}) })
   }
   const server = await createServer({ configFile: path.join(root, 'vite.config.ts') })
-  await server.listen()
-  const address = server.httpServer.address()
-  const url = `http://localhost:${address.port}`
-  console.log(`Renderer HMR: ${url}; restart this command after main/preload changes.`)
-  const env = { ...process.env, AURORA_DEV_URL: url, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' }
-  delete env.ELECTRON_RUN_AS_NODE
-  const child = spawn(electronPath, ['.'], { cwd: root, env, stdio: 'inherit', windowsHide: true })
-  const stop = () => child.kill()
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
   try {
-    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', (value) => resolve(value ?? 1)) })
-    process.exitCode = code
+    try {
+      await server.listen()
+    } catch (error) {
+      if (error.code !== 'EACCES') throw error
+      // Windows can reserve a range of ports. Ask the OS for a usable one.
+      const port = await new Promise((resolve, reject) => {
+        const probe = net.createServer()
+        probe.once('error', reject)
+        probe.listen(0, server.config.server.host, () => {
+          const { port } = probe.address()
+          probe.close((error) => error ? reject(error) : resolve(port))
+        })
+      })
+      await server.listen(port)
+    }
+    const { address, port } = server.httpServer.address()
+    const url = `http://${address}:${port}`
+    console.log(`Renderer HMR: ${url}; restart this command after main/preload changes.`)
+    const env = { ...process.env, AURORA_DEV_URL: url, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' }
+    delete env.ELECTRON_RUN_AS_NODE
+    const child = spawn(electronPath, ['.'], { cwd: root, env, stdio: 'inherit', windowsHide: true })
+    const stop = () => child.kill()
+    process.once('SIGINT', stop)
+    process.once('SIGTERM', stop)
+    try {
+      const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', (value) => resolve(value ?? 1)) })
+      process.exitCode = code
+    } finally {
+      process.off('SIGINT', stop)
+      process.off('SIGTERM', stop)
+    }
   } finally {
-    process.off('SIGINT', stop)
-    process.off('SIGTERM', stop)
     await server.close()
   }
 }

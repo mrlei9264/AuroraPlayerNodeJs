@@ -1,7 +1,4 @@
 
-.theme-settings-button:focus-visible,
-.theme-settings-heading button:focus-visible { outline: 2px solid var(--accent) !important; outline-offset: 3px !important; }
-
 /* Glass variables live in tahoe-optics.css, which loads after this file.
    The block that used to sit here was fully overridden and is dead code. */
 
@@ -9,7 +6,6 @@
    pseudo-elements. Only the explicit glass rims and floating overlays below
    opt back in. Focus is expressed with outlines instead of shadow rings. */
 :root[data-color-theme='classic'] :where(*, *::before, *::after) { box-shadow: none !important; }
-:root[data-color-theme='classic'] :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--accent) !important; outline-offset: 3px !important; }
 :root[data-color-theme='classic'] #root { background: var(--bg0); }
 :root.custom-background[data-color-theme='classic'] #root {
   background:
@@ -89,7 +85,7 @@
   color: var(--fg1);
 }
 :root[data-color-theme='classic'] .titlebar .tb-btn:hover { color: var(--accent); }
-:root[data-color-theme='classic'] .audio-window-actions > button:not(.window-control-button):hover { color: var(--accent); background: var(--tahoe-control-fill); }
+:root[data-color-theme='classic'] .audio-window-actions > button:not(.window-control-button):hover { color: var(--accent); }
 :root[data-color-theme='classic'] :is(.theme-settings-button:hover, .settings-button:hover, .network-secondary-action:hover) { color: var(--accent); }
 :root[data-color-theme='classic'] .titlebar .tb-btn.close:hover,
 :root[data-color-theme='classic'] .audio-window-actions .audio-window-close:hover { color: var(--danger); }
@@ -102,7 +98,7 @@
   backdrop-filter: none;
 }
 :root[data-color-theme='classic'] :is(.library-query-field):focus-within { border-color: var(--accent); }
-:root[data-color-theme='classic'] :is(.library-workspace, .settings-page) :is(.library-tab-dock button.active, .library-view-toggle button.active),
+:root[data-color-theme='classic'] .library-workspace .library-view-toggle button.active,
 :root[data-color-theme='classic'] .library-workspace .library-action.primary,
 :root[data-color-theme='classic'] :is(.settings-button-primary, .btn-primary, .cinema-resume, .network-primary-action, .network-save-button-v2, .network-save-button, .network-add-fab, .media-details-play) {
   color: var(--bg0);
@@ -130,7 +126,7 @@
 :root[data-color-theme='classic'] .dialog-overlay { background: var(--overlay); backdrop-filter: blur(5px) saturate(110%); }
 :root[data-color-theme='classic'] :is(
   .theme-settings-popover, .floating-menu-layer.library-popover, .settings-font-menu,
-  .context-menu, .dialog, .toast, .notification-center-panel, .hud .hud-panel,
+  .context-menu, .dialog, .hud .hud-panel,
   .download-thread-menu
 ) {
   color: var(--fg0);
@@ -153,41 +149,11 @@
 }
 :root[data-color-theme='classic'] .cinematic-console { border-radius: var(--r-xl); }
 :root[data-color-theme='classic'] .cinematic-window-control.close:hover { color: var(--danger); }
-:root[data-color-theme='classic'] :is(.audio-play-control, .audio-play-control:hover) { color: var(--accent); background: var(--tahoe-glass-control); }
 :root[data-color-theme='classic'] .cinematic-player .vp-error { --fg0: #fff; --fg1: #ddd; }
 :root[data-color-theme='classic'] .immersive-audio-player { background: var(--bg0); }
 :root[data-color-theme='classic'] .audio-ambient { background: transparent; }
 :root[data-color-theme='classic'] .audio-ambient::after { background: none; }
 :root[data-color-theme='classic'] .audio-transport-controls { background: var(--tahoe-glass); border-color: var(--tahoe-edge); box-shadow: var(--tahoe-edge-light) !important; backdrop-filter: var(--tahoe-blur); border-radius: var(--r-pill); opacity: 1; }
-
-/* A single document transition covers every route, the titlebar, playback
-   controls and portals, in both directions. No layout transforms or zoom. */
-:root.theme-transition::view-transition { pointer-events: none; }
-:root.theme-transition::view-transition-group(root) { animation-duration: 720ms; }
-:root.theme-transition::view-transition-image-pair(root) { isolation: isolate; }
-:root.theme-transition::view-transition-old(root) {
-  animation: theme-glass-out 720ms cubic-bezier(.16, 1, .3, 1) both;
-  mix-blend-mode: normal;
-}
-:root.theme-transition::view-transition-new(root) {
-  animation: theme-glass-reveal 720ms cubic-bezier(.16, 1, .3, 1) both;
-  mix-blend-mode: normal;
-}
-@keyframes theme-glass-out { 0%, 75% { opacity: 1; } 100% { opacity: 0; } }
-@keyframes theme-glass-reveal {
-  from { clip-path: circle(0 at var(--theme-origin-x, 50%) var(--theme-origin-y, 50%)); opacity: 1; }
-  to { clip-path: circle(var(--theme-reveal-radius, 150vmax) at var(--theme-origin-x, 50%) var(--theme-origin-y, 50%)); opacity: 1; }
-}
-:root.theme-transition-fallback *,
-:root.theme-transition-fallback *::before,
-:root.theme-transition-fallback *::after {
-  transition-property: color, background-color, border-color, box-shadow, fill, stroke !important;
-  transition-duration: 620ms !important;
-  transition-timing-function: cubic-bezier(.16, 1, .3, 1) !important;
-}
-/* Global theme transitions replace the old Settings-only diffusion to avoid
-   overlapping a local flash with the full-window reveal. */
-:root.theme-transition .settings-detail-content::before { visibility: hidden; }
 
 /* All fill tokens become solid together; nested controls keep the same geometry. */
 :root[data-color-theme='classic'].reduce-transparency {
@@ -224,9 +190,6 @@
   }
 }
 :root.reduce-motion .theme-settings-button { transition: none; }
-:root.reduce-motion::view-transition-old(root),
-:root.reduce-motion::view-transition-new(root) { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .theme-settings-button { transition: none; }
-  :root::view-transition-old(root), :root::view-transition-new(root) { animation: none !important; }
 }

@@ -89,7 +89,8 @@
 #root .window-control-button svg { filter: drop-shadow(0 1px 2px #06101ca6); }
 #root .window-control-button:hover { color: #9ce4ff; background: #7bbfff12; }
 #root .window-control-button:is(.close, .audio-window-close):hover { color: #ffaaa8; background: #e45c5c18; }
-#root .titlebar .tb-btn svg { width: 18px; height: 18px; }
+#root :is(.cinematic-player, .music-player) .window-control-button:hover { color: var(--accent); background: transparent; }
+#root :is(.cinematic-player, .music-player) .window-control-button:is(.close, .audio-window-close):hover { color: var(--danger); }
 
 #root .hud {
   top: 12px;
@@ -115,36 +116,11 @@
 #root .hud .hud-row .k { color: color-mix(in srgb, var(--accent-end) 80%, var(--fg0)); font-size: .96em; font-weight: 400; letter-spacing: 0; }
 #root .hud .hud-row .v { color: var(--fg0); font-weight: 600; }
 
-#root .notification-center-toggle {
-  color: var(--fg0);
-  border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
-  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 32%, transparent), color-mix(in srgb, var(--surface) 72%, transparent));
-  box-shadow: var(--cinema-rim), 0 8px 20px color-mix(in srgb, var(--shadow) 60%, transparent) !important;
-  backdrop-filter: blur(18px);
-}
-#root .notification-center-toggle:hover {
-  color: var(--fg0);
-  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
-  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 32%, transparent), color-mix(in srgb, var(--surface) 72%, transparent));
-}
-#root .notification-center-toggle.active { color: var(--accent-end); border-color: var(--accent-end); }
-#root .notification-center-toggle > span { background: var(--accent-end); color: var(--bg0); border-color: var(--fg0); }
-#root .notification-center-panel {
-  color: var(--fg0);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  box-shadow: var(--cinema-rim), 0 18px 42px color-mix(in srgb, var(--shadow) 70%, transparent) !important;
-}
-#root :is(.sidebar button, .notification-center button, .window-control-button):focus-visible {
-  outline: 2px solid var(--accent) !important;
-  outline-offset: 4px !important;
-}
-
 @media (max-width: 900px) {
   #root .hud .hud-panel { min-height: 34px; padding: 0 9px; font-size: 10px; }
   #root .hud .hud-row { padding: 0 6px; }
 }
-html.reduce-transparency #root :is(.sidebar .nav-list, .sidebar .home-playback-status, .hud-panel, .notification-center-toggle, .notification-center-panel) { backdrop-filter: none !important; background: var(--surface) !important; }
+html.reduce-transparency #root :is(.sidebar .nav-list, .sidebar .home-playback-status, .hud-panel) { backdrop-filter: none !important; background: var(--surface) !important; }
 @media (prefers-reduced-transparency: reduce) {
-  #root :is(.sidebar .nav-list, .sidebar .home-playback-status, .hud-panel, .notification-center-toggle, .notification-center-panel) { backdrop-filter: none !important; background: var(--surface) !important; }
+  #root :is(.sidebar .nav-list, .sidebar .home-playback-status, .hud-panel) { backdrop-filter: none !important; background: var(--surface) !important; }
 }

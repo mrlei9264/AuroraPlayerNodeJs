@@ -1,8 +1,11 @@
-import React, { useEffect, useRef, lazy, Suspense } from 'react'
+import React, { useCallback, useEffect, useRef, lazy, Suspense } from 'react'
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'motion/react'
-import { RuntimeProvider, useRuntime } from './core/runtime'
+import { RuntimeProvider, useRuntime, type PlaybackPreparation } from './core/runtime'
 import type { NavState, SessionState } from '../shared/types'
-import { WindowChrome, Sidebar, ToastHost, DialogHost, CtxMenuHost, HudHost, MiniPlayer, GlobalShortcuts, DragDropImporter } from './shell/shell'
+import { WindowChrome, NavigationDock, DialogHost, CtxMenuHost, HudHost, MiniPlayer, GlobalShortcuts, DragDropImporter } from './shell/shell'
+import { glassOverlayId, useLiquidGlassScene } from './shared/liquidGlass'
+import { useScrollbarVisibility } from './shared/scrollbarVisibility'
+import { ToastHost } from './shell/notifications'
 const HomePage = lazy(() => import('./pages/home').then((module) => ({ default: module.HomePage })))
 const BrowsePage = lazy(() => import('./pages/browse').then((module) => ({ default: module.BrowsePage })))
 const LibraryPage = lazy(() => import('./pages/library').then((module) => ({ default: module.LibraryPage })))
@@ -16,12 +19,29 @@ const MediaDetailsPage = lazy(() => import('./pages/mediaDetails').then((module)
 import { applyBackgroundImage, applyTypographySettings } from './core/appearance'
 import { StartupAnimation } from './shell/startupAnimation'
 const MotionLabPage = lazy(() => import('./pages/motionLab').then((module) => ({ default: module.MotionLabPage })))
-import { CinematicBackground } from './shared/cinematicBackground'
 import { TooltipHost } from './shared/tooltip'
 
 // AnimatePresence retains the exiting element. Keep its route in props so a
 // context update cannot mount the incoming player inside the outgoing stage.
-function MainView({ nav, playerKind }: { nav: NavState; playerKind: SessionState['kind'] }) {
+function MainView({ nav, playerKind, preparation }: {
+  nav: NavState
+  playerKind: SessionState['kind']
+  preparation: PlaybackPreparation | null
+}) {
+  const { playerScreenShown } = useRuntime()
+  useEffect(() => {
+    if (nav.section !== 'player' || !preparation) return
+    // Suspense must have resolved and the loading screen must have had a paint opportunity.
+    let afterPaint = 0
+    const beforePaint = requestAnimationFrame(() => {
+      afterPaint = requestAnimationFrame(() => playerScreenShown(preparation))
+    })
+    return () => {
+      cancelAnimationFrame(beforePaint)
+      cancelAnimationFrame(afterPaint)
+    }
+  }, [nav.section, preparation, playerScreenShown])
+
   switch (nav.section) {
     case 'home':
       return <HomePage />
@@ -32,7 +52,7 @@ function MainView({ nav, playerKind }: { nav: NavState; playerKind: SessionState
     case 'playlists':
       return <PlaylistsPage />
     case 'remote':
-      return <RemotePage />
+      return <RemotePage nav={nav} />
     case 'downloads':
       return <DownloadsPage />
     case 'settings':
@@ -48,8 +68,20 @@ function MainView({ nav, playerKind }: { nav: NavState; playerKind: SessionState
   }
 }
 
+function RouteLoading({ label }: { label: string }) {
+  return (
+    <div className="route-loading" role="status">
+      <span className="route-loading-wave" aria-hidden="true">
+        <span /><span /><span /><span /><span />
+      </span>
+      <span>{label}</span>
+    </div>
+  )
+}
+
 function ShellInner() {
-  const { nav, settings, booted, session } = useRuntime()
+  const { nav, settings, booted, session, preparingPlayback, t } = useRuntime()
+  const playerKind = preparingPlayback?.kind ?? (session.idle ? 'video' : session.kind)
   const hiddenHostRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -64,19 +96,6 @@ function ShellInner() {
   }, [settings?.language])
 
   useEffect(() => {
-    const manageGlobalKeyboardFocus = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      window.requestAnimationFrame(() => {
-        if (event.defaultPrevented) return
-        const focused = document.activeElement
-        if (focused instanceof HTMLElement && focused.matches('button, a[href], [role="button"], [role="tab"], [role="option"]')) focused.blur()
-      })
-    }
-    document.addEventListener('keydown', manageGlobalKeyboardFocus, true)
-    return () => document.removeEventListener('keydown', manageGlobalKeyboardFocus, true)
-  }, [])
-
-  useEffect(() => {
     if (!settings) return
     document.documentElement.classList.toggle('reduce-motion', settings.reducedMotion)
     document.documentElement.classList.toggle('reduce-transparency', settings.reduceTransparency)
@@ -85,12 +104,29 @@ function ShellInner() {
     }
   }, [settings?.reducedMotion, settings?.reduceTransparency])
 
+  const enhancedAntialiasing = settings?.enhancedAntialiasing ?? false
+  useEffect(() => {
+    document.documentElement.classList.toggle('enhanced-antialiasing', enhancedAntialiasing)
+    return () => { document.documentElement.classList.remove('enhanced-antialiasing') }
+  }, [enhancedAntialiasing])
+
   const isPlayer = nav.section === 'player'
+  const { sceneRef, contentRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
   const isHome = nav.section === 'home'
+  const pageGlass = !isPlayer && !isHome
+  const { sceneRef: pageSceneRef, contentRef: wallpaperRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>(pageGlass)
+
+  const attachMain = useCallback((element: HTMLDivElement | null) => {
+    contentRef.current = element
+    pageSceneRef.current = element
+  }, [contentRef, pageSceneRef])
   const isLibrary = nav.section === 'library'
   const isNetwork = nav.section === 'remote'
   const isNetworkWorkspace = isNetwork && ['sources', 'browser'].includes(nav.remoteTab ?? 'sources')
   const isSettings = nav.section === 'settings'
+  const loadingLabel = isNetworkWorkspace
+    ? t('loadingNetworkMedia')
+    : settings?.language === 'zh' ? '正在加载…' : 'Loading…'
   const isCinema = !isPlayer
   const reducedMotion = settings?.reducedMotion ?? true
   const systemReducedMotion = useReducedMotion() ?? false
@@ -100,9 +136,9 @@ function ShellInner() {
     : nav.section === 'playlists' && nav.playlistId != null
       ? `playlists:${nav.playlistId}`
       : nav.section === 'remote'
-        ? `remote:${nav.remoteTab ?? 'sources'}:${nav.sourceId ?? ''}`
+        ? `remote:${nav.remoteTab ?? 'sources'}:${nav.sourceId ?? ''}:${nav.remoteProtocol ?? ''}`
         : nav.section === 'player'
-          ? `player:${session.kind}`
+          ? `player:${playerKind}`
           : nav.section
   const routeTransition = reducedMotion
     ? { duration: 0.1, ease: 'linear' as const }
@@ -123,60 +159,65 @@ function ShellInner() {
 
   return (
     <MotionConfig reducedMotion={motionReduced ? 'always' : 'never'}>
-      {(isHome || isLibrary || isNetworkWorkspace) && <CinematicBackground />}
-      {settings == null
-        ? <div className="startup-animation" aria-hidden="true" />
-        : settings.startupAnimationEnabled
-          ? <StartupAnimation ready={booted} reducedMotion={settings.reducedMotion} />
-          : null}
-      <AnimatePresence initial={false}>
-        {!isPlayer && <WindowChrome key="window-chrome" />}
-      </AnimatePresence>
-      <motion.div
-        layout={reducedMotion ? false : 'position'}
-        className={`shell ${isCinema ? 'home-shell' : ''} ${isHome ? 'cinema-home-shell' : ''} ${isLibrary ? 'library-shell' : ''} ${isLibrary || isNetworkWorkspace ? 'cinema-library-shell' : ''} ${isNetwork ? 'network-shell' : ''} ${isSettings ? 'settings-shell' : ''}`}
-        transition={routeTransition}
-      >
+      <div id={glassOverlayId} className="aurora-frame" ref={sceneRef} data-liquid-scene="">
+        {settings == null
+          ? <div className="startup-animation" aria-hidden="true" />
+          : settings.startupAnimationEnabled
+            ? <StartupAnimation ready={booted} reducedMotion={settings.reducedMotion} />
+            : null}
         <AnimatePresence initial={false}>
-          {!isPlayer && <Sidebar key="sidebar" />}
+          {!isPlayer && <WindowChrome key="window-chrome" />}
         </AnimatePresence>
-        <motion.div className="main" layout={reducedMotion ? false : 'position'} transition={routeTransition}>
-          {!isPlayer && !booted ? (
-            <div className="center" style={{ flex: 1 }}>
-              <div className="skeleton" style={{ width: 420, height: 120, borderRadius: 20 }} />
-            </div>
-          ) : (
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={routeKey}
-                className="route-stage"
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
-                transition={routeTransition}
-              >
-                <Suspense fallback={<div className="center" role="status">{settings?.language === 'zh' ? '正在加载…' : 'Loading…'}</div>}><MainView nav={nav} playerKind={session.idle ? 'video' : session.kind} /></Suspense>
-              </motion.div>
-            </AnimatePresence>
-          )}
+        <motion.div
+          layout={reducedMotion || isPlayer ? false : 'position'}
+          className={`shell ${isCinema ? 'home-shell prism-shell' : ''} ${isHome ? 'cinema-home-shell' : ''} ${isLibrary ? 'library-shell' : ''} ${isLibrary || isNetworkWorkspace ? 'cinema-library-shell' : ''} ${isNetwork ? 'network-shell' : ''} ${isSettings ? 'settings-shell' : ''}`}
+          transition={routeTransition}
+        >
           <AnimatePresence initial={false}>
-            {!isPlayer && !session.idle && !isHome && !isLibrary && !isNetwork && !isSettings && <MiniPlayer key="mini-player" />}
+            {!isPlayer && <NavigationDock key="navigation" />}
           </AnimatePresence>
+          <motion.div ref={attachMain} className="main" data-liquid-scene={pageGlass ? '' : undefined} layout={reducedMotion || isPlayer ? false : 'position'} transition={routeTransition}>
+            {pageGlass && <div ref={wallpaperRef} className="glass-page-wallpaper" aria-hidden="true" />}
+            {!isPlayer && !booted ? (
+              <div className="center" style={{ flex: 1 }}>
+                <div className="skeleton" style={{ width: 420, height: 120, borderRadius: 20 }} />
+              </div>
+            ) : (
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={routeKey}
+                  className="route-stage"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+                  transition={routeTransition}
+                >
+                  <Suspense fallback={<RouteLoading label={loadingLabel} />}>
+                    <MainView nav={nav} playerKind={playerKind} preparation={preparingPlayback} />
+                  </Suspense>
+                </motion.div>
+              </AnimatePresence>
+            )}
+            <AnimatePresence initial={false}>
+              {!isPlayer && !session.idle && !isHome && !isLibrary && !isNetwork && !isSettings && <MiniPlayer key="mini-player" />}
+            </AnimatePresence>
+          </motion.div>
+          {!isPlayer && <ToastHost />}
+          <div ref={hiddenHostRef} style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden', opacity: 0, pointerEvents: 'none' }} />
         </motion.div>
-        <div ref={hiddenHostRef} style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden', opacity: 0, pointerEvents: 'none' }} />
-      </motion.div>
-      <ToastHost showNotificationCenter={!isPlayer} />
-      <DialogHost />
-      <CtxMenuHost />
-      <HudHost />
-      <GlobalShortcuts />
-      <DragDropImporter />
-      <TooltipHost />
+        <DialogHost />
+        <CtxMenuHost />
+        {!isPlayer && <HudHost />}
+        <GlobalShortcuts />
+        <DragDropImporter />
+        <TooltipHost />
+      </div>
     </MotionConfig>
   )
 }
 
 export default function App() {
+  useScrollbarVisibility()
   if (new URLSearchParams(window.location.search).get('page') === 'motion-lab') {
     return <><MotionLabPage /><TooltipHost /></>
   }

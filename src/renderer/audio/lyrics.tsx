@@ -28,7 +28,8 @@ export function AudioLyrics({ lyrics, session, reducedMotion, label, emptyLabel 
     let nextTime: number | undefined
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       if (index + 1 < lines.length && lines[index + 1].time > lines[index].time) nextTime = lines[index + 1].time
-      times[index] = nextTime
+      const line = lines[index]
+      times[index] = line.endTime && line.endTime > line.time ? line.endTime : nextTime
     }
     return times
   }, [lines])
@@ -144,41 +145,50 @@ const LyricText = memo(function LyricText({ line, active, position, endTime, run
     })
   }, [line])
   const clock = useRef({ position, receivedAt: performance.now(), running, speed })
+  const repaint = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     clock.current = { position, receivedAt: performance.now(), running, speed }
+    repaint.current?.()
   }, [position, running, speed])
 
   useLayoutEffect(() => {
-    if (!active || reduceMotion) return
+    if (!active) return
     const tokens = ref.current?.querySelectorAll<HTMLElement>('.audio-lyric-token')
     if (!tokens) return
     let frame = 0
     const paint = () => {
       const sample = clock.current
       // Bound interpolation so a stalled playback clock cannot keep singing ahead.
-      const elapsed = sample.running ? Math.min(.3, (performance.now() - sample.receivedAt) / 1000) * sample.speed : 0
+      const elapsed = sample.running && !reduceMotion ? Math.min(.3, (performance.now() - sample.receivedAt) / 1000) * sample.speed : 0
       const now = sample.position + elapsed
-      const available = endTime === undefined ? 3 : Math.max(.1, endTime - line.time)
-      const settle = available > 1.2 ? Math.min(.32, available * .15) : 0
-      const revealDuration = Math.min(2.6, Math.max(.12, available - settle - .08))
-      const entrance = Math.min(1, Math.max(0, (now - line.time - settle) / revealDuration))
+      const lastWordTime = line.words?.at(-1)?.time ?? line.time
+      const lineEnd = endTime ?? Math.max(line.time + 4, lastWordTime + .35)
+      const lineProgress = Math.min(1, Math.max(0, (now - line.time) / Math.max(.01, lineEnd - line.time)))
       tokens.forEach((token, index) => {
         const segment = segments[index]
         const word = segment.word
-        const end = word?.endTime ?? line.words?.[index + 1]?.time ?? endTime
+        const end = word?.endTime ?? line.words?.[index + 1]?.time ?? lineEnd
         const progress = word
           ? end !== undefined && end > word.time
             ? Math.min(1, Math.max(0, (now - word.time) / (end - word.time)))
             : now >= word.time ? 1 : 0
-          : Math.min(1, Math.max(0, (entrance - segment.start) / Math.max(.001, segment.end - segment.start)))
+          : Math.min(1, Math.max(0, (lineProgress - segment.start) / Math.max(.001, segment.end - segment.start)))
         token.style.setProperty('--word-fill', `${progress * 116 - 8}%`)
         token.style.setProperty('--word-light', progress > 0 && progress < 1 ? String(Math.pow(Math.sin(progress * Math.PI), .5)) : '0')
       })
-      if (sample.running) frame = requestAnimationFrame(paint)
     }
+    const tick = () => {
+      paint()
+      frame = requestAnimationFrame(tick)
+    }
+    repaint.current = paint
     paint()
-    return () => cancelAnimationFrame(frame)
-  }, [active, line, segments, endTime, reduceMotion, running, position])
+    if (running && !reduceMotion) frame = requestAnimationFrame(tick)
+    return () => {
+      repaint.current = null
+      cancelAnimationFrame(frame)
+    }
+  }, [active, line, segments, endTime, reduceMotion, running])
 
   return (
     <span ref={ref} className={`audio-lyric-text ${wordTimed ? 'has-word-timing' : 'line-reveal'}`}>

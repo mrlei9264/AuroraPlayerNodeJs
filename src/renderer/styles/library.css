@@ -5,7 +5,6 @@
   --library-muted: var(--fg1);
   --library-dim: var(--fg2);
   --library-control-fg: color-mix(in srgb, var(--fg0) 94%, transparent);
-  --library-control-active: color-mix(in srgb, var(--accent-end) 65%, var(--fg0));
   --library-gold: var(--accent);
   --library-gold-light: var(--accent-end);
   --library-edge: color-mix(in srgb, var(--fg0) 12%, transparent);
@@ -14,7 +13,6 @@
   --library-raised: var(--surface2);
   --library-selected: color-mix(in srgb, var(--accent) 7%, var(--library-panel));
   --library-selection-edge: color-mix(in srgb, var(--accent) 42%, var(--library-edge));
-  --library-focus: color-mix(in srgb, var(--accent) 50%, var(--fg0));
   position: relative;
   display: flex;
   flex-direction: column;
@@ -25,12 +23,6 @@
   margin-inline: auto;
   padding: var(--page-top) var(--page-gutter) 0;
   background: var(--library-bg);
-}
-:root .library-workspace button:focus-visible,
-:root .library-workspace select:focus-visible,
-:root .library-workspace input:focus-visible {
-  outline: 1px solid var(--library-focus) !important;
-  outline-offset: 2px !important;
 }
 :root .library-workspace .library-files { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; margin-top: 0; }
 .library-workspace .library-action {
@@ -55,7 +47,7 @@
   border-bottom: 1px solid var(--border); border-radius: 0; background: var(--library-bg);
   box-shadow: none; backdrop-filter: none;
 }
-:root :is(.library-workspace, .settings-page) .library-tab-dock {
+.library-tab-dock {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -63,11 +55,13 @@
   gap: 4px;
   max-width: 100%;
   padding: 4px;
-  border: 1px solid var(--library-edge);
+  border: 1px solid color-mix(in srgb, var(--accent-end) 30%, transparent);
   border-radius: 10px;
-  background: var(--library-panel);
+  background: color-mix(in srgb, var(--surface2) 68%, transparent);
 }
-:root :is(.library-workspace, .settings-page) .library-tab-dock button {
+.library-tab-dock button {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -76,41 +70,49 @@
   padding: 0 12px;
   border: 1px solid transparent;
   border-radius: 7px;
-  color: var(--library-control-fg);
+  color: color-mix(in srgb, var(--fg0) 94%, transparent);
   background: transparent;
   font-size: calc(14px * var(--font-scale, 1));
   font-weight: 500;
   white-space: nowrap;
   transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
 }
-:root :is(.library-workspace, .settings-page) .library-tab-dock button > svg {
+.library-tab-dock button > svg {
   flex-shrink: 0;
   width: calc(18px * var(--font-scale, 1));
   height: calc(18px * var(--font-scale, 1));
 }
-:root :is(.library-workspace, .settings-page) .library-tab-dock button:hover {
+.library-tab-dock button:hover {
   color: var(--fg0);
   background: color-mix(in srgb, var(--fg0) 6%, transparent);
 }
-:root :is(.library-workspace, .settings-page) .library-tab-dock button.active {
-  color: var(--accent-end);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border-color: color-mix(in srgb, var(--accent-end) 24%, transparent);
+.library-tab-dock button.active {
+  color: var(--bg0);
+  background: transparent;
 }
-.library-category-label { white-space: nowrap; }
-.library-category-count {
+.library-tab-dock button > :not(.tab-active-motion) { position: relative; z-index: 1; }
+.library-tab-dock .tab-active-motion {
+  position: absolute;
+  inset: -1px;
+  z-index: 0;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--accent-end) 60%, transparent);
+  border-radius: inherit;
+  background: var(--accent-gradient);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg0) 24%, transparent);
+}
+.library-tab-dock .library-category-count {
   min-width: 21px;
   padding: 1px 5px;
   border-radius: 4px;
-  color: var(--library-control-fg);
+  color: inherit;
   background: color-mix(in srgb, var(--fg0) 6%, transparent);
   font-size: calc(12px * var(--font-scale, 1));
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
 .library-tab-dock .active .library-category-count {
-  color: var(--library-control-active);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: color-mix(in srgb, var(--bg0) 14%, transparent);
 }
 .library-query-field {
   display: flex; align-items: center; min-width: 180px; gap: 10px;
@@ -268,14 +270,6 @@
 :root .library-workspace .library-file-title { min-height: 0; }
 :root .library-workspace .library-file-card.selected .library-file-art::before,
 :root .library-workspace .library-collection.selected .library-collection-art::before { display: none; }
-:root .library-workspace .library-file-open:focus-visible,
-:root .library-workspace .library-collection-summary:focus-visible { outline: none !important; }
-:root .library-workspace .library-file-open:focus-visible .library-file-art,
-:root .library-workspace .library-collection-summary:focus-visible .library-collection-art {
-  outline: 1px solid var(--library-focus); outline-offset: 2px;
-}
-:root .library-workspace .list-view .library-file-open:focus-visible { box-shadow: inset 0 0 0 1px var(--library-focus); }
-:root .library-workspace .list-view .library-file-open:focus-visible .library-file-art { outline: none; }
 /* Portalled menus share the same surface and a quiet inset keyboard focus. */
 :root .floating-menu-layer.library-popover {
   padding: 6px; border-radius: 12px;
@@ -306,20 +300,10 @@
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-  transition: scrollbar-color 180ms ease;
   padding: 3px 9px 28px 3px;
   margin-left: -3px;
   margin-right: -12px;
 }
-:root .library-workspace .library-file-viewport.is-scrolling {
-  scrollbar-color: color-mix(in srgb, var(--fg0) 28%, transparent) transparent;
-}
-.library-file-viewport::-webkit-scrollbar { display: block; width: 7px; }
-.library-file-viewport::-webkit-scrollbar-track { background: transparent; }
-.library-file-viewport::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; }
-.library-file-viewport.is-scrolling::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg0) 28%, transparent); }
-.library-file-viewport::-webkit-scrollbar-button { display: none; }
 
 /* Calm surfaces and larger type leave the media itself as the main content. */
 :root .library-workspace .library-action,
@@ -367,10 +351,10 @@
   border: 0; border-radius: 7px; background: transparent; box-shadow: none;
   color: var(--library-control-fg);
 }
-#root .cinema-library-shell .library-toolbar-actions .library-action:hover,
-#root .cinema-library-shell .library-toolbar-actions .library-action:focus-visible {
+#root .cinema-library-shell .library-toolbar-actions .library-action:hover {
   color: #fff; background: rgb(120 190 255 / .12); filter: none;
 }
+#root .cinema-library-shell .library-toolbar-actions .library-action:focus-visible { color: var(--accent); }
 #root .cinema-library-shell .library-toolbar-actions .library-action:is([aria-expanded="true"], .active) {
   color: #fff; background: rgb(120 190 255 / .16);
 }
@@ -393,13 +377,8 @@
   --library-edge: color-mix(in srgb, var(--accent-end) 30%, transparent);
   --library-edge-hover: color-mix(in srgb, var(--accent-end) 56%, transparent);
   --library-selection-edge: color-mix(in srgb, var(--accent) 76%, var(--fg0));
-  --library-focus: color-mix(in srgb, var(--accent-end) 95%, transparent);
   color: var(--fg0);
   background: transparent;
-}
-#root .cinema-library-shell .library-tab-dock button.active,
-#root .cinema-library-shell .library-tab-dock .active .library-category-count {
-  color: var(--library-control-active);
 }
 #root .cinema-library-shell .library-files-head.library-toolbar {
   margin-bottom: 12px;
@@ -772,9 +751,9 @@
 #root .cinema-library-shell .list-view .library-file-duration,
 #root .cinema-library-shell .list-view .library-playback-badge { display: none; }
 #root .cinema-library-shell .list-view .library-card-play > svg { width: 16px; height: 16px; padding: 6px; }
-#root .cinema-library-shell .list-view .library-audio-mark { left: 50%; width: 28px; height: 28px; }
-#root .cinema-library-shell .list-view .library-audio-mark > svg { width: 16px; height: 16px; }
-#root .cinema-library-shell .list-view .library-audio-wave { display: none; }
+#root :is(.cinema-library-shell .list-view, .prism-home .prism-recent) .library-audio-mark { left: 50%; width: 28px; height: 28px; }
+#root :is(.cinema-library-shell .list-view, .prism-home .prism-recent) .library-audio-mark > svg { width: 16px; height: 16px; }
+#root :is(.cinema-library-shell .list-view, .prism-home .prism-recent) .library-audio-wave { display: none; }
 #root .cinema-library-shell .list-view .library-card-actions {
   top: 50%;
   right: 10px;
@@ -817,14 +796,14 @@
 #root .cinema-library-shell .list-view .library-collection-more { top: 50%; right: 10px; bottom: auto; transform: translateY(-50%); }
 #root .cinema-library-shell .list-view .library-collection-items { grid-template-columns: 1fr; gap: 2px; margin-top: 6px; padding-left: 12px; }
 
-/* Audio covers fill their frame; generated covers keep a single quiet mark. */
-#root .cinema-library-shell .library-file-art.audio-art {
+/* Shared audio artwork for the library and home thumbnails. */
+#root :is(.cinema-library-shell .library-file-art, .prism-home .cinema-card-image).audio-art {
   background:
     radial-gradient(ellipse at 20% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 62%),
     linear-gradient(145deg, color-mix(in srgb, var(--bg1) 90%, var(--accent)), color-mix(in srgb, var(--bg0) 94%, var(--accent)));
 }
-#root .cinema-library-shell .library-file-art.audio-art .library-audio-artwork::before { background: none; }
-#root .cinema-library-shell .library-audio-artwork.has-artwork .library-audio-artwork-backdrop {
+#root :is(.cinema-library-shell .library-file-art, .prism-home .cinema-card-image).audio-art .library-audio-artwork::before { background: none; }
+#root :is(.cinema-library-shell, .prism-home) .library-audio-artwork.has-artwork .library-audio-artwork-backdrop {
   inset: 0;
   z-index: 0;
   width: 100% !important;
@@ -832,9 +811,9 @@
   opacity: 1;
   filter: none;
 }
-#root .cinema-library-shell .library-audio-artwork.has-artwork .library-audio-mark,
-#root .cinema-library-shell .library-audio-artwork.has-artwork .library-audio-wave { display: none; }
-#root .cinema-library-shell .library-audio-mark {
+#root :is(.cinema-library-shell, .prism-home) .library-audio-artwork.has-artwork .library-audio-mark,
+#root :is(.cinema-library-shell, .prism-home) .library-audio-artwork.has-artwork .library-audio-wave { display: none; }
+#root :is(.cinema-library-shell, .prism-home) .library-audio-mark {
   width: 50px;
   height: 50px;
   color: var(--fg0);
@@ -843,8 +822,8 @@
   box-shadow: none;
   backdrop-filter: blur(8px);
 }
-#root .cinema-library-shell .library-audio-mark::after { display: none; }
-#root .cinema-library-shell .library-audio-wave { opacity: .55; }
+#root :is(.cinema-library-shell, .prism-home) .library-audio-mark::after { display: none; }
+#root :is(.cinema-library-shell, .prism-home) .library-audio-wave { opacity: .55; }
 #root .cinema-library-shell .library-file-card:hover .library-audio-wave { opacity: .8; }
 #root .cinema-library-shell .library-audio-wave i { background: color-mix(in srgb, var(--accent-end) 70%, var(--fg0)); }
 #root .cinema-library-shell .library-collection-preview .library-audio-mark,
@@ -872,36 +851,4 @@
   margin: 0;
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   box-shadow: 0 16px 40px rgb(0 0 0 / .38);
-}
-
-
-/* Shared library-style tabs for settings and network media. */
-.settings-page {
-  --library-edge: color-mix(in srgb, var(--fg0) 12%, transparent);
-  --library-panel: var(--surface);
-  --library-control-fg: color-mix(in srgb, var(--fg0) 94%, transparent);
-}
-:root #root :is(.library-workspace, .settings-page) .has-tab-motion button {
-  position: relative;
-  isolation: isolate;
-}
-:root #root :is(.library-workspace, .settings-page) .has-tab-motion button.active {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none !important;
-}
-.has-tab-motion button > :not(.tab-active-motion) { position: relative; z-index: 1; }
-.tab-active-motion {
-  position: absolute;
-  inset: -1px;
-  z-index: 0;
-  pointer-events: none;
-  border: 1px solid color-mix(in srgb, var(--accent-end) 24%, transparent);
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-:root[data-color-theme='classic'] .tab-active-motion {
-  background: var(--accent-gradient);
-  border-color: color-mix(in srgb, var(--accent-end) 60%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg0) 24%, transparent);
 }

@@ -74,19 +74,11 @@
   color: var(--fg0);
   background: var(--bg0);
 }
-:root[data-accent-theme] .network-protocol-tabs,
 :root[data-accent-theme] .network-links-panel,
 :root[data-accent-theme] .network-config-panel,
 :root[data-accent-theme] .network-link-card {
   border-color: color-mix(in srgb, var(--accent) 24%, var(--border));
   background-color: color-mix(in srgb, var(--surface) 78%, transparent);
-}
-:root[data-accent-theme] .network-protocol-tabs button { color: var(--fg1); }
-:root[data-accent-theme] .network-protocol-tabs button.active {
-  color: var(--bg0);
-  border-color: color-mix(in srgb, var(--accent) 82%, transparent);
-  background: var(--accent-gradient);
-  box-shadow: 0 8px 22px var(--accent-soft);
 }
 :root[data-accent-theme] .network-link-card:hover { border-color: color-mix(in srgb, var(--accent) 54%, var(--border)); }
 :root[data-accent-theme] .network-link-protocol { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 24%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }

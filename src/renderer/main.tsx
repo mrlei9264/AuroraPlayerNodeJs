@@ -18,6 +18,9 @@ import './styles/cinema-chrome.css'
 import './styles/cinema-home.css'
 import './styles/network-browser.css'
 import './styles/tooltip.css'
+import '@glass-sdk/liquid-glass/styles.css'
+import './styles/liquid-glass.css'
+import './styles/notifications.css'
 
 defineMpvVideoElement()
 

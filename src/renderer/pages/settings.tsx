@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { DEFAULT_APP_SETTINGS, type AppSettingsData } from '../../shared/settings'
+import { COLOR_THEMES } from '../../shared/colorThemes'
 import { Icon, type IconName } from '../core/icons'
 import { p, useRuntime } from '../core/runtime'
 import { I } from '../../shared/channels'
@@ -8,7 +9,8 @@ import { applyTypographySettings } from '../core/appearance'
 import bundledAppIconUrl from '../assets/icon/app_icon.png'
 import { MEDIA_AUDIO_EXTS, MEDIA_VIDEO_EXTS, type UpdateStatus } from '../../shared/types'
 import { FloatingMenu } from '../shared/floatingMenu'
-import { TabHighlight, TAB_CONTENT_TRANSITION, TAB_CONTENT_VISIBLE, tabContentEnter, tabContentExit } from '../shared/tabMotion'
+import { LiquidGlass } from '../shared/liquidGlass'
+import { TabHighlight, TAB_CONTENT_TRANSITION } from '../shared/tabMotion'
 
 type SettingsCategory = 'general' | 'proxy' | 'appearance' | 'about'
 type DraftUpdater<T> = (update: (draft: T) => T) => void
@@ -42,6 +44,7 @@ interface AppearanceDraft {
   startupAnimationEnabled: boolean
   reducedMotion: boolean
   reduceTransparency: boolean
+  enhancedAntialiasing: boolean
   backgroundImageEnabled: boolean
   backgroundImage: string
 }
@@ -84,6 +87,8 @@ const SETTINGS_COPY = {
     bypassLocal: 'Bypass proxy for local addresses',
     bypassLocalDescription: 'Connect directly to local network resources.',
     appearanceThemeGroup: 'Theme & branding',
+    colorTheme: 'Color theme',
+    colorThemeDescription: 'Choose the colors for the app, glass surfaces and audio visualizer.',
     appearanceTypographyGroup: 'Typography & scale',
     appearanceMotionGroup: 'Motion & material',
     appIcon: 'Application icon',
@@ -102,6 +107,8 @@ const SETTINGS_COPY = {
     recommended: 'Recommended',
     startupAnimation: 'Startup animation',
     reduceTransparency: 'Reduce transparency',
+    enhancedAntialiasing: 'Enhanced anti-aliasing',
+    enhancedAntialiasingDescription: 'Smooths the audio visualizer and animated title. The system handles most interface text smoothing.',
     reduceMotion: 'Reduce motion',
     application: 'Application',
     version: 'Version',
@@ -175,6 +182,8 @@ const SETTINGS_COPY = {
     bypassLocal: '本地地址不使用代理',
     bypassLocalDescription: '连接本地网络资源时使用直连。',
     appearanceThemeGroup: '主题与品牌',
+    colorTheme: '颜色主题',
+    colorThemeDescription: '切换界面、玻璃材质和音频频谱的配色。',
     appearanceTypographyGroup: '字体与尺寸',
     appearanceMotionGroup: '动效与材质',
     appIcon: '应用图标',
@@ -193,6 +202,8 @@ const SETTINGS_COPY = {
     recommended: '推荐',
     startupAnimation: '启动动画',
     reduceTransparency: '降低透明效果',
+    enhancedAntialiasing: '增强抗锯齿',
+    enhancedAntialiasingDescription: '增强音频可视化和动态标题的边缘平滑。普通界面文字主要由系统处理。',
     reduceMotion: '减少动画',
     application: '应用程序',
     version: '版本',
@@ -274,13 +285,14 @@ function appearanceFrom(settings: AppSettingsData): AppearanceDraft {
     startupAnimationEnabled: settings.startupAnimationEnabled,
     reducedMotion: settings.reducedMotion,
     reduceTransparency: settings.reduceTransparency,
+    enhancedAntialiasing: settings.enhancedAntialiasing,
     backgroundImageEnabled: settings.backgroundImageEnabled,
     backgroundImage: settings.backgroundImage
   }
 }
 
 export function SettingsPage() {
-  const { settings, patchSettings, toast, appInfo, updateStatus, checkUpdate, openUpdatePage, openPath } = useRuntime()
+  const { t, settings, patchSettings, toast, appInfo, updateStatus, checkUpdate, openUpdatePage, openPath } = useRuntime()
   const copy = SETTINGS_COPY[settings.language]
   const [category, setCategory] = useState<SettingsCategory>(() => lastSettingsCategory)
   const [general, setGeneral] = useState<GeneralDraft>(() => generalFrom(settings))
@@ -306,13 +318,18 @@ export function SettingsPage() {
     const pending = pendingPatchRef.current
     if (!pending) return
     pendingPatchRef.current = null
-    void patchSettings(pending).catch(() => toast('error', pendingErrorRef.current))
+    const errorMessage = pendingErrorRef.current
+    void patchSettings(pending).catch(() => toast('error', errorMessage))
   }
   const flushPatchRef = useRef(flushPatch)
   flushPatchRef.current = flushPatch
-  const queuePatch = (partial: Partial<AppSettingsData>, errorMessage: string) => {
+  const queuePatch = (partial: Partial<AppSettingsData>, errorMessage: string, immediate = false) => {
     pendingPatchRef.current = { ...pendingPatchRef.current, ...partial }
     pendingErrorRef.current = errorMessage
+    if (immediate) {
+      flushPatch()
+      return
+    }
     if (patchTimerRef.current !== null) window.clearTimeout(patchTimerRef.current)
     patchTimerRef.current = window.setTimeout(() => {
       patchTimerRef.current = null
@@ -363,9 +380,15 @@ export function SettingsPage() {
       startupAnimationEnabled: next.startupAnimationEnabled,
       reducedMotion: next.reducedMotion,
       reduceTransparency: next.reduceTransparency,
+      enhancedAntialiasing: next.enhancedAntialiasing,
       backgroundImageEnabled: next.backgroundImageEnabled,
       backgroundImage: next.backgroundImage
     }, copy.appearanceError)
+  }
+
+  const selectColorTheme = (accentIndex: number) => {
+    if (accentIndex === settings.accentIndex) return
+    void patchSettings({ accentIndex }).catch(() => toast('error', copy.appearanceError))
   }
 
   const restoreCurrentCategory = () => {
@@ -374,7 +397,7 @@ export function SettingsPage() {
     if (category === 'appearance') {
       setAppearance(defaultAppearance)
       applyTypographySettings(defaultAppearance)
-      queuePatch(defaultAppearance, copy.restoreError)
+      queuePatch({ ...defaultAppearance, accentIndex: DEFAULT_APP_SETTINGS.accentIndex }, copy.restoreError, true)
     }
   }
 
@@ -421,9 +444,10 @@ export function SettingsPage() {
         if ((event.target as HTMLElement).closest('.settings-switch, .settings-segmented button, .settings-select-menu [role="option"]')) signalSettingFeedback(event.target)
       }}
       >
+      <header className="prism-page-heading"><h1>{t('settings')}</h1></header>
       <div className="settings-workspace">
         <LayoutGroup id="settings-category-selection">
-          <nav className="settings-tabs library-tab-dock has-tab-motion" role="tablist" aria-label={copy.categoriesLabel}>
+          <nav className="settings-tabs library-tab-dock" role="tablist" aria-label={copy.categoriesLabel} aria-orientation="vertical">
             {CATEGORIES.map((item) => (
               <button
                 type="button"
@@ -436,8 +460,8 @@ export function SettingsPage() {
                 tabIndex={category === item.key ? 0 : -1}
                 onKeyDown={(event) => {
                   const index = CATEGORIES.findIndex((candidate) => candidate.key === item.key)
-                  const nextIndex = event.key === 'ArrowRight' ? (index + 1) % CATEGORIES.length
-                    : event.key === 'ArrowLeft' ? (index - 1 + CATEGORIES.length) % CATEGORIES.length
+                  const nextIndex = event.key === 'ArrowDown' ? (index + 1) % CATEGORIES.length
+                    : event.key === 'ArrowUp' ? (index - 1 + CATEGORIES.length) % CATEGORIES.length
                     : event.key === 'Home' ? 0 : event.key === 'End' ? CATEGORIES.length - 1 : -1
                   if (nextIndex < 0) return
                   event.preventDefault()
@@ -452,23 +476,25 @@ export function SettingsPage() {
                 <span>{copy.categories[item.key]}</span>
               </button>
             ))}
+            <LiquidGlass pane />
           </nav>
         </LayoutGroup>
 
         <section className="settings-detail-panel" role="tabpanel" id={`settings-panel-${category}`} aria-labelledby={`settings-tab-${category}`} tabIndex={0}>
+          <LiquidGlass pane />
           <div className="settings-panel-title">
-            <Icon name={category === 'general' ? 'settings' : panel.icon} size={38} strokeWidth={1.55} />
+            <span className="settings-panel-icon"><Icon name={category === 'general' ? 'settings' : panel.icon} size={22} strokeWidth={1.65} /></span>
             <h2 id="settings-panel-title">{panelTitle}</h2>
           </div>
 
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
-              className={`settings-detail-content ${restoreCycle > 0 && restoreCategory === category ? `settings-restore-${restoreCycle % 2 ? 'a' : 'b'}` : ''}`}
+              className={`settings-detail-content settings-panel-scroll ${restoreCycle > 0 && restoreCategory === category ? `settings-restore-${restoreCycle % 2 ? 'a' : 'b'}` : ''}`}
               key={category}
               data-direction={categoryDirection > 0 ? 'forward' : 'back'}
-              initial={reduceMotion ? false : tabContentEnter(categoryDirection)}
-              animate={TAB_CONTENT_VISIBLE}
-              exit={reduceMotion ? { opacity: 1 } : tabContentExit(categoryDirection)}
+              initial={reduceMotion ? false : { opacity: 0, y: 7, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -3, transition: { duration: 0.09 } }}
               transition={reduceMotion ? { duration: 0 } : TAB_CONTENT_TRANSITION}
             >
               {category === 'general' && <GeneralPanel value={general} onChange={updateGeneral} copy={copy} />}
@@ -481,7 +507,7 @@ export function SettingsPage() {
                   onTogglePassword={() => setShowProxyPassword((visible) => !visible)}
                 />
               )}
-              {category === 'appearance' && <AppearancePanel value={appearance} onChange={updateAppearance} copy={copy} />}
+              {category === 'appearance' && <AppearancePanel value={appearance} onChange={updateAppearance} onSelectTheme={selectColorTheme} copy={copy} />}
               {category === 'about' && (
                 <AboutPanel
                   application={appInfo?.name ?? 'Aurora Player'}
@@ -506,14 +532,13 @@ export function SettingsPage() {
                   onOpenUpdate={() => void openUpdatePage()}
                 />
               )}
+              {category !== 'about' && (
+                <footer className="settings-panel-footer">
+                  <button type="button" className="settings-button settings-button-ghost" onClick={restoreWithAnimation}>{copy.restoreDefaults}</button>
+                </footer>
+              )}
             </motion.div>
           </AnimatePresence>
-
-          {category !== 'about' && (
-            <footer className="settings-panel-footer">
-              <button type="button" className="settings-button settings-button-ghost" onClick={restoreWithAnimation}>{copy.restoreDefaults}</button>
-            </footer>
-          )}
         </section>
       </div>
     </main>
@@ -609,8 +634,13 @@ function ProxyPanel({
   )
 }
 
-function AppearancePanel({ value, onChange, copy }: { value: AppearanceDraft; onChange: DraftUpdater<AppearanceDraft>; copy: SettingsCopy }) {
-  const { toast } = useRuntime()
+function AppearancePanel({ value, onChange, onSelectTheme, copy }: {
+  value: AppearanceDraft
+  onChange: DraftUpdater<AppearanceDraft>
+  onSelectTheme: (accentIndex: number) => void
+  copy: SettingsCopy
+}) {
+  const { toast, settings } = useRuntime()
   const fontSizes: AppSettingsData['fontSize'][] = [12, 13, 14, 15, 16]
   const [fontFamilies, setFontFamilies] = useState<string[]>([])
   const [appIcons, setAppIcons] = useState<AppIconOption[]>([])
@@ -666,6 +696,18 @@ function AppearancePanel({ value, onChange, copy }: { value: AppearanceDraft; on
   return (
     <div className="settings-rows settings-appearance-rows">
       <SettingsGroup title={copy.appearanceThemeGroup}>
+        <SettingRow label={copy.colorTheme} description={copy.colorThemeDescription}>
+          <SettingsSelect
+            label={copy.colorTheme}
+            value={String(settings.accentIndex)}
+            options={COLOR_THEMES.map((theme) => ({
+              value: String(theme.index),
+              label: settings.language === 'zh' ? theme.nameZh : theme.name,
+              swatch: [theme.start, theme.end] as const,
+            }))}
+            onChange={(themeIndex) => onSelectTheme(Number(themeIndex))}
+          />
+        </SettingRow>
         <SettingRow label={copy.appIcon} description={copy.appIconDescription}>
           <SettingsSelect
             label={copy.appIcon}
@@ -739,6 +781,10 @@ function AppearancePanel({ value, onChange, copy }: { value: AppearanceDraft; on
             <span>{copy.reduceMotion}</span>
             <SettingsSwitch checked={value.reducedMotion} label={copy.reduceMotion} onChange={(checked) => onChange((draft) => ({ ...draft, reducedMotion: checked }))} />
           </div>
+          <div className="settings-toggle-card">
+            <span>{copy.enhancedAntialiasing} <SettingsHelp label={copy.enhancedAntialiasing} description={copy.enhancedAntialiasingDescription} /></span>
+            <SettingsSwitch checked={value.enhancedAntialiasing} label={copy.enhancedAntialiasing} onChange={(checked) => onChange((draft) => ({ ...draft, enhancedAntialiasing: checked }))} />
+          </div>
         </div>
       </SettingsGroup>
     </div>
@@ -751,6 +797,7 @@ interface SettingsSelectOption {
   fontFamily?: string
   image?: string
   imageOnly?: boolean
+  swatch?: readonly [string, string]
 }
 
 interface AppIconOption {
@@ -823,6 +870,7 @@ function SettingsSelect({
         }}
       >
         <span className="settings-select-option-main">
+          {selected?.swatch && <span className="settings-theme-swatch" aria-hidden="true" style={{ backgroundImage: 'linear-gradient(135deg, ' + selected.swatch.join(', ') + ')' }} />}
           {selected?.image && <img className="settings-select-image-preview" src={selected.image} alt="" />}
           {!selected?.imageOnly && <span style={selected?.fontFamily ? { fontFamily: selected.fontFamily } : undefined}>{selected?.label ?? ''}</span>}
         </span>
@@ -857,6 +905,7 @@ function SettingsSelect({
               }}
             >
               <span className="settings-select-option-main">
+                {option.swatch && <span className="settings-theme-swatch" aria-hidden="true" style={{ backgroundImage: 'linear-gradient(135deg, ' + option.swatch.join(', ') + ')' }} />}
                 {option.image && <img className="settings-select-image-preview" src={option.image} alt="" />}
                 {!option.imageOnly && <span style={option.fontFamily ? { fontFamily: option.fontFamily } : undefined}>{option.label}</span>}
               </span>

@@ -7,6 +7,7 @@ export interface AppSettingsData {
   fontSize: 12 | 13 | 14 | 15 | 16
   reducedMotion: boolean
   reduceTransparency: boolean
+  enhancedAntialiasing: boolean
   startupAnimationEnabled: boolean
   backgroundImageEnabled: boolean
   backgroundImage: string
@@ -34,6 +35,7 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettingsData> = Object.freeze({
   fontSize: 13,
   reducedMotion: false,
   reduceTransparency: false,
+  enhancedAntialiasing: false,
   startupAnimationEnabled: true,
   backgroundImageEnabled: false,
   backgroundImage: '',

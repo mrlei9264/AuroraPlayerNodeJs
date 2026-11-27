@@ -10,7 +10,7 @@
       canvas { width: 100% !important; height: 100% !important; }
     </style>
     <script type="module">
-      import { toVisualizerSpectrum } from './assets/beatBridge.js';
+      import { applyVisualizerBeat, updateVisualizerSpectrum } from './assets/beatBridge.js';
       (() => {
         let audioListener = null
         let pendingAudio = null
@@ -56,8 +56,8 @@
         window.addEventListener('message', (event) => {
           if (event.source !== window.parent) return
           if (event.data?.type === 'aurora-audio-spectrum') {
-            pendingAudio = toVisualizerSpectrum(event.data.samples)
-            const samples = Array.isArray(pendingAudio) ? pendingAudio : Array.from(pendingAudio || [])
+            const samples = updateVisualizerSpectrum(event.data.samples)
+            pendingAudio = samples
             let energy = 0
             let bass = 0
             let peak = 0
@@ -91,7 +91,7 @@
               lastAt: performance.now()
             }
             audioListener?.(pendingAudio)
-            window.__auroraApplyVisualizerBeat?.(event.data.beat, event.data.pulse)
+            applyVisualizerBeat(event.data.beat)
           }
           if (event.data?.type === 'aurora-visualizer-config') {
             pendingConfig = event.data.properties

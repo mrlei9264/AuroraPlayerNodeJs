@@ -5,6 +5,8 @@ import { Icon } from '../core/icons'
 import type { DownloadTask } from '../../shared/types'
 import { formatBytes, formatBps } from '../../shared/types'
 import { FloatingMenu } from '../shared/floatingMenu'
+import { createPortal } from 'react-dom'
+import { glassOverlayRoot, LiquidGlass } from '../shared/liquidGlass'
 
 const STATUS_LABEL: Record<DownloadTask['status'], { labelKey: string; kind: 'info' | 'success' | 'danger' | 'warning' }> = {
   queued: { labelKey: 'queued', kind: 'info' },
@@ -15,9 +17,12 @@ const STATUS_LABEL: Record<DownloadTask['status'], { labelKey: string; kind: 'in
   error: { labelKey: 'downloadError', kind: 'danger' }
 }
 
+type DownloadFilter = 'all' | 'running' | 'completed' | 'error'
+let lastDownloadFilter: DownloadFilter = 'all'
+
 export function DownloadsPage({ networkContext = false, onBack }: { networkContext?: boolean; onBack?: () => void } = {}) {
   const { t, downloads, downloadOptions, updateDownloadOptions, pauseDownload, resumeDownload, removeDownload, retryDownload, openDownloadFolder, playDownloaded } = useRuntime()
-  const [filter, setFilter] = useState<'all' | 'running' | 'completed' | 'error'>('all')
+  const [filter, setFilter] = useState(lastDownloadFilter)
   const [deleteTarget, setDeleteTarget] = useState<DownloadTask | null>(null)
   const [deleteLocalFile, setDeleteLocalFile] = useState(false)
   const [threadMenuOpen, setThreadMenuOpen] = useState(false)
@@ -63,7 +68,10 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
           <button
             key={opt.key}
             className={networkContext ? (filter === opt.key ? 'active' : '') : `chip ${filter === opt.key ? 'active' : ''}`}
-            onClick={() => setFilter(opt.key)}
+            onClick={() => {
+              lastDownloadFilter = opt.key
+              setFilter(opt.key)
+            }}
           >
             {opt.label}
           </button>
@@ -119,7 +127,7 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
                 if (task.status === 'completed' && !(event.target as HTMLElement).closest('button')) void playDownloaded(task.id)
               }}
               onKeyDown={(event) => {
-                if (task.status === 'completed' && (event.key === 'Enter' || event.key === ' ')) {
+                if (event.target === event.currentTarget && task.status === 'completed' && (event.key === 'Enter' || event.key === ' ')) {
                   event.preventDefault()
                   void playDownloaded(task.id)
                 }
@@ -176,9 +184,10 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
     </>
   )
 
-  const deleteDialog = deleteTarget && (
+  const deleteDialog = deleteTarget && createPortal(
     <div className="dialog-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeleteTarget(null) }}>
       <div className="dialog download-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="download-delete-title">
+        <LiquidGlass pane />
         <div id="download-delete-title" className="dialog-title">{t('deleteDownloadRecord')}</div>
         <div className="dialog-message">{t('deleteDownloadRecordMessage', { name: deleteTarget.fileName })}</div>
         <label className="download-delete-local-option">
@@ -191,7 +200,8 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
           <button className="btn btn-danger" onClick={() => void confirmDelete()}>{t('delete')}</button>
         </div>
       </div>
-    </div>
+    </div>,
+    glassOverlayRoot()
   )
 
   if (!networkContext) return <><div className="col gap-12" style={{ maxWidth: 860 }}>{content}</div>{deleteDialog}</>
@@ -203,7 +213,7 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
           <Icon name="chevronLeft" size={19} />
         </button>
       </header>}
-      <section className="network-download-shell">{content}</section>
+      <section className="network-download-shell liquid-surface"><LiquidGlass pane />{content}</section>
       {deleteDialog}
     </main>
   )

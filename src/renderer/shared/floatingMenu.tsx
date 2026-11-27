@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { glassOverlayRoot, LiquidGlass } from './liquidGlass'
 
 interface FloatingMenuProps {
   open: boolean
@@ -45,15 +46,16 @@ export function FloatingMenu({
   maxHeight: heightLimit = 360
 }: FloatingMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<FloatingPosition | null>(null)
 
   const updatePosition = useCallback(() => {
     const anchor = anchorRef.current
     const menu = menuRef.current
-    if (!anchor || !menu) return
+    const scroll = scrollRef.current
+    if (!anchor || !menu || !scroll) return
 
     const anchorRect = anchor.getBoundingClientRect()
-    const menuRect = menu.getBoundingClientRect()
     const anchorStyle = window.getComputedStyle(anchor)
     const variables = Object.fromEntries(SCOPED_THEME_VARIABLES.flatMap((name) => {
       const value = anchorStyle.getPropertyValue(name).trim()
@@ -63,7 +65,8 @@ export function FloatingMenu({
     const menuWidth = Math.min(requestedWidth, Math.max(32, window.innerWidth - viewportMargin * 2))
     const availableBelow = Math.max(32, window.innerHeight - anchorRect.bottom - gap - viewportMargin)
     const availableAbove = Math.max(32, anchorRect.top - gap - viewportMargin)
-    const desiredHeight = Math.min(menu.scrollHeight, heightLimit)
+    const frameHeight = menu.offsetHeight - scroll.offsetHeight
+    const desiredHeight = Math.min(scroll.scrollHeight + frameHeight, heightLimit)
     const placeAbove = desiredHeight > availableBelow && availableAbove > availableBelow
     const maxHeight = Math.min(heightLimit, placeAbove ? availableAbove : availableBelow)
     const measuredHeight = Math.min(desiredHeight, maxHeight)
@@ -90,13 +93,17 @@ export function FloatingMenu({
     const resizeObserver = new ResizeObserver(updatePosition)
     if (anchorRef.current) resizeObserver.observe(anchorRef.current)
     if (menuRef.current) resizeObserver.observe(menuRef.current)
+    const repositionOnScroll = (event: Event) => {
+      const scroller = event.target
+      if (scroller === document || (scroller instanceof Element && scroller.contains(anchorRef.current))) updatePosition()
+    }
     window.addEventListener('resize', updatePosition)
-    document.addEventListener('scroll', updatePosition, true)
+    document.addEventListener('scroll', repositionOnScroll, true)
     return () => {
       window.cancelAnimationFrame(frame)
       resizeObserver.disconnect()
       window.removeEventListener('resize', updatePosition)
-      document.removeEventListener('scroll', updatePosition, true)
+      document.removeEventListener('scroll', repositionOnScroll, true)
     }
   }, [anchorRef, open, updatePosition])
 
@@ -136,8 +143,9 @@ export function FloatingMenu({
         visibility: position ? 'visible' : 'hidden'
       } as React.CSSProperties}
     >
-      {children}
+      <div ref={scrollRef} className="floating-menu-scroll">{children}</div>
+      <LiquidGlass pane />
     </div>,
-    document.body
+    glassOverlayRoot()
   )
 }

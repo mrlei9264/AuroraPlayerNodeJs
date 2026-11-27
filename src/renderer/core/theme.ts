@@ -38,12 +38,11 @@ export interface Theme {
 }
 
 export function buildTheme(accentIndex: number, variant: Theme['variant'] = 'classic'): Theme {
-  const resolvedIndex = Number.isFinite(accentIndex) ? accentIndex : 1
-  const definition = colorThemeAt(resolvedIndex)
+  const definition = colorThemeAt(accentIndex)
   const base = definition.palette
   const theme: Theme = {
     id: definition.id,
-    accentIndex: resolvedIndex,
+    accentIndex: definition.index,
     isDark: !definition.isLight,
     variant,
     colors: {

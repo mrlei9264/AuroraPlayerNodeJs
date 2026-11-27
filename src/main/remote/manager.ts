@@ -275,6 +275,14 @@ export class RemoteSourceManager {
     finally { await adapter?.close().catch(() => undefined) }
   }
 
+  async withIsolatedAdapter<T>(sourceId: number, operation: (adapter: IRemoteAdapter) => Promise<T>): Promise<T> {
+    const source = this.getSource(sourceId)
+    if (!source) throw new Error('Network source unavailable')
+    const adapter = await this.createAdapterFor(source)
+    try { return await operation(adapter) }
+    finally { await adapter.close().catch(() => undefined) }
+  }
+
   async stat(sourceId: number, path: string): Promise<{ size: number } | null> {
     const source = this.getSource(sourceId)
     if (!source) return null
@@ -299,7 +307,12 @@ export class RemoteSourceManager {
     const adapter = await this.createAdapterFor(source)
     try {
       const result = await adapter.openStream(path, start, end)
-      const close = () => { void adapter.close() }
+      let closed = false
+      const close = () => {
+        if (closed) return
+        closed = true
+        void adapter.close().catch(() => undefined)
+      }
       result.stream.once('end', close)
       result.stream.once('close', close)
       result.stream.once('error', close)
@@ -310,8 +323,8 @@ export class RemoteSourceManager {
     }
   }
 
-  playbackUrl(sourceId: number, path: string): string {
-    return `http://127.0.0.1:${this.proxyPort()}/s/${this.token}?source=${sourceId}&path=${encodeURIComponent(path)}`
+  playbackUrl(sourceId: number, path: string, isolated = false): string {
+    return `http://127.0.0.1:${this.proxyPort()}/s/${this.token}?source=${sourceId}&path=${encodeURIComponent(path)}${isolated ? '&isolated=1' : ''}`
   }
 
   proxyPort(): number {

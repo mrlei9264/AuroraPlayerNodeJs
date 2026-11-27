@@ -4,8 +4,10 @@ import { useRuntime, p } from '../core/runtime'
 import { I } from '../../shared/channels'
 import { Icon, type IconName } from '../core/icons'
 import { ResizableWorkspace } from '../shared/resizableWorkspace'
-import { TabHighlight, useItemRevealAnimation } from '../shared/tabMotion'
-import type { RemoteSource, RemoteSourceInput, RemoteEntry, MediaItem } from '../../shared/types'
+import { useItemRevealAnimation } from '../shared/tabMotion'
+import { MediaFilterTabs } from '../shared/mediaFilterTabs'
+import { LiquidGlass } from '../shared/liquidGlass'
+import type { NavState, RemoteSource, RemoteSourceInput, RemoteEntry } from '../../shared/types'
 import { formatBytes, MEDIA_EXTS } from '../../shared/types'
 import { DownloadsPage } from './downloads'
 
@@ -68,15 +70,15 @@ function fileIcon(name: string, media: boolean): IconName {
   return 'video'
 }
 
-export function RemotePage() {
-  const { nav, navigate, sources } = useRuntime()
+export function RemotePage({ nav }: { nav: NavState }) {
+  const { navigate, sources } = useRuntime()
   const tab = nav.remoteTab ?? 'sources'
   if (tab === 'config') {
     const source = nav.sourceId == null ? undefined : sources.find((item) => item.id === nav.sourceId)
     const initialProtocol = nav.remoteProtocol ?? 'http'
     return <NetworkConfigurationPage source={source} initialProtocol={initialProtocol} onClose={() => navigate({ section: 'remote', remoteTab: 'sources' })} />
   }
-  if (tab === 'browser') return <BrowserPage />
+  if (tab === 'browser') return <BrowserPage sourceId={nav.sourceId} />
   if (tab === 'downloads') return <DownloadsPage networkContext onBack={() => navigate({ section: 'remote', remoteTab: 'sources' })} />
   return <NetworkSourcesPage />
 }
@@ -101,29 +103,26 @@ function NetworkSourcesPage() {
 
   return (
     <main className="network-page network-sources-page library-page library-workspace" aria-label={t('networkMedia')}>
+      <header className="prism-page-heading"><h1>{t('networkMedia')}</h1></header>
       <div className="library-files-head library-toolbar">
         <div className="library-organize-row">
-          <LayoutGroup id="network-source-tab-selection"><div className="library-tab-dock network-protocol-tabs has-tab-motion" role="group" aria-label={t('networkProtocol')}>
-            <button type="button" className={filter === 'all' ? 'active' : ''} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
-              {filter === 'all' && <TabHighlight reducedMotion={!!reduceMotion} />}
-              <Icon name="grid" size={16} />
-              <span className="library-category-label">{t('all')}</span>
-              <span className="library-category-count">{sources.length}</span>
-            </button>
-            {NETWORK_PROTOCOLS.map((entry) => {
-              const count = sources.filter((source) => protocolForSource(source) === entry.key).length
-              return (
-                <button key={entry.key} type="button" className={filter === entry.key ? 'active' : ''} aria-pressed={filter === entry.key} onClick={() => setFilter(entry.key)}>
-                  {filter === entry.key && <TabHighlight reducedMotion={!!reduceMotion} />}
-                  <Icon name={entry.icon} size={16} />
-                  <span className="library-category-label">{entry.label}</span>
-                  <span className="library-category-count">{count}</span>
-                </button>
-              )
-            })}
-          </div></LayoutGroup>
+          <MediaFilterTabs<ProtocolFilter>
+            id="network-source-tab-selection"
+            label={t('networkProtocol')}
+            value={filter}
+            tabs={[
+              { value: 'all', label: t('all'), icon: 'grid', count: sources.length },
+              ...NETWORK_PROTOCOLS.map(({ key, label, icon }) => ({
+                value: key, label, icon,
+                count: sources.filter((source) => protocolForSource(source) === key).length,
+              })),
+            ]}
+            reducedMotion={!!reduceMotion}
+            onChange={setFilter}
+          />
           <div className="library-toolbar-spacer" />
           <div className="library-toolbar-actions" role="group" aria-label={t('networkMedia')}>
+            <LiquidGlass pane />
             <button type="button" className="library-action icon" aria-label={t('manageDownloads')} data-tooltip={t('manageDownloads')} onClick={() => navigate({ section: 'remote', remoteTab: 'downloads' })}><Icon name="download" size={17} /></button>
             <button type="button" className="library-action icon" aria-label={t('addConnection')} data-tooltip={t('addConnection')} onClick={() => addConnection()}><Icon name="plus" size={17} /></button>
           </div>
@@ -272,6 +271,7 @@ function NetworkConfigurationPage({ source, initialProtocol, onClose }: { source
 
       <div className="network-config-workspace">
         <aside className="network-protocol-rail" aria-label={t('networkProtocol')}>
+          <LiquidGlass pane />
           <div className="network-rail-heading">{t('networkProtocol')}</div>
           <LayoutGroup id="network-protocol-selection">
             {NETWORK_PROTOCOLS.map((entry) => (
@@ -367,6 +367,7 @@ function NetworkConfigurationPage({ source, initialProtocol, onClose }: { source
             </button>
             <button type="submit" className="network-save-button-v2" disabled={testing || saving}>{t('saveConnection')}</button>
           </footer>
+          <LiquidGlass pane />
         </form>
       </div>
     </main>
@@ -405,9 +406,9 @@ function NetworkOption({ checked, label, helper, onChange }: { checked: boolean;
 const browserPathMemory = new Map<number, string>()
 type CollectedRemoteFile = { path: string; name: string; size: number; relativePath: string }
 
-function BrowserPage() {
-  const { t, settings, sources, nav, navigate, browseSource, addRemoteMedia, startDownload, toast, play } = useRuntime()
-  const source = sources.find((item) => item.id === nav.sourceId) ?? null
+function BrowserPage({ sourceId }: { sourceId?: number }) {
+  const { t, settings, sources, navigate, browseSource, addRemoteMedia, startDownload, toast, playRemoteEntry } = useRuntime()
+  const source = sources.find((item) => item.id === sourceId) ?? null
   const [path, setPath] = useState('/')
   const [entries, setEntries] = useState<RemoteEntry[] | null>(null)
   const [loading, setLoading] = useState(false)
@@ -541,13 +542,18 @@ function BrowserPage() {
     return next
   })
   const toggleAll = () => setSelected(allSelected ? new Set() : new Set((entries ?? []).map((entry) => entry.name)))
+  const playBluray = (selection: string, image = false) => {
+    if (!source) return
+    const name = selection.split('/').filter(Boolean).at(-1) ?? source.name
+    return playRemoteEntry(source.id, { path: selection, name, size: 0 }, image ? 'iso' : 'bdmv')
+  }
+  const blurayAction = (selection: string, image = false) => (
+    <button type="button" data-tooltip={t('playRemoteBluray')} aria-label={t('playRemoteBluray')}
+      onClick={(event) => { event.stopPropagation(); void playBluray(selection, image) }}><Icon name="play" size={15} /></button>
+  )
   const playRemote = async (file: RemoteEntry) => {
     if (!source || !MEDIA_RE.test(file.name)) return
-    const remotePath = entryPath(file.name)
-    await addRemoteMedia(source.id, [{ path: remotePath, name: file.name, size: file.size }])
-    const library = await p<MediaItem[]>(I.libraryGet)
-    const item = library.find((entry) => entry.sourceId === source.id && entry.remotePath === remotePath)
-    if (item) void play([item.id], 0)
+    await playRemoteEntry(source.id, { ...file, path: entryPath(file.name) })
   }
   const collectDirectoryFiles = async (directoryPath: string, rootName: string): Promise<CollectedRemoteFile[]> => {
     if (!source) return []
@@ -654,6 +660,8 @@ function BrowserPage() {
 
       <ResizableWorkspace label={t('resizeBrowserPanels')} sidebar={(
         <aside className="network-source-tree" aria-label={t('directoryStructure')}>
+          <LiquidGlass pane />
+          <div className="network-tree-caption"><Icon name="folder" size={15} />{t('directoryStructure')}</div>
           <div className="network-source-tree-scroll">
             <div className={`network-source-tree-link ${path === '/' ? 'active' : ''}`}>
               <div className="network-source-tree-link-row">
@@ -667,24 +675,29 @@ function BrowserPage() {
       )}>
 
       <section className="network-browser-shell" aria-label={t('remotePath')} aria-busy={loading}>
+        <LiquidGlass pane />
         <div className="network-browser-toolbar">
-          <nav key={`${source.id}:${path}`} className="network-breadcrumbs" aria-label={t('remotePath')}>
-            <button type="button" className="network-breadcrumb-root" aria-current={path === '/' ? 'location' : undefined} onClick={() => navigatePath('/')}><Icon name={info.icon} size={15} /><span>{source.name}</span></button>
-            {crumbs.map((crumb, index) => <React.Fragment key={crumb.path}><Icon name="chevronRight" size={12} /><button type="button" data-tooltip={crumb.label} aria-current={index === crumbs.length - 1 ? 'location' : undefined} onClick={() => navigatePath(crumb.path)}>{crumb.label}</button></React.Fragment>)}
-          </nav>
-          <div className="network-browser-location-actions">
-            <button type="button" className="network-toolbar-button" disabled={path === '/'} data-tooltip={t('up')} aria-label={t('up')} onClick={goUp}><Icon name="up" size={16} /></button>
-            <button type="button" className={`network-toolbar-button ${loading ? 'is-loading' : ''}`} data-tooltip={t('refresh')} aria-label={t('refresh')} onClick={() => void load(path)}><Icon name="refresh" size={16} /></button>
+          <div className="network-browser-location">
+            <nav key={`${source.id}:${path}`} className="network-breadcrumbs" aria-label={t('remotePath')} ref={showCurrentBreadcrumb}>
+              <button type="button" className="network-breadcrumb-root" aria-current={path === '/' ? 'location' : undefined} onClick={() => navigatePath('/')}><Icon name={info.icon} size={15} /><span>{source.name}</span></button>
+              {crumbs.map((crumb, index) => (
+                <React.Fragment key={crumb.path}>
+                  <Icon name="chevronRight" size={12} />
+                  <button type="button" data-tooltip={crumb.label} aria-current={index === crumbs.length - 1 ? 'location' : undefined} onClick={() => navigatePath(crumb.path)}><span>{crumb.label}</span></button>
+                </React.Fragment>
+              ))}
+            </nav>
+            <div className="network-browser-location-actions">
+              <button type="button" className="network-toolbar-button" disabled={path === '/'} data-tooltip={t('up')} aria-label={t('up')} onClick={goUp}><Icon name="up" size={16} /></button>
+              <button type="button" className={`network-toolbar-button ${loading ? 'is-loading' : ''}`} data-tooltip={t('refresh')} aria-label={t('refresh')} onClick={() => void load(path)}><Icon name="refresh" size={16} /></button>
+            </div>
           </div>
-        </div>
-
-        <div className="network-browser-commandbar">
           <label className="network-browser-search"><Icon name="search" size={16} /><input type="search" aria-label={t('browserSearchPlaceholder')} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('browserSearchPlaceholder')} /></label>
+        </div>
         <div className="network-browser-summary">
-          <span>{t('foldersCount', { count: (entries ?? []).filter((entry) => entry.isDirectory).length })}</span>
+          <span>{t('foldersCount', { count: (entries?.length ?? 0) - allFiles.length })}</span>
           <span>{t('filesCount', { count: allFiles.length })}</span>
           <button type="button" aria-pressed={allSelected} disabled={!entries?.length || loading || !!error} onClick={toggleAll}><Icon name={allSelected ? 'check' : 'plus'} size={14} />{t(allSelected ? 'deselectAll' : 'selectAll')}</button>
-        </div>
         </div>
 
         <div ref={fileTableRef} key={`${source.id}:${path}`} className="network-file-table">
@@ -703,7 +716,9 @@ function BrowserPage() {
             <div key={`d-${directory.name}`} data-item-reveal={`directory:${directory.name}`} className={`network-file-row directory ${selected.has(directory.name) ? 'selected' : ''}`} onClick={() => enterDir(directory)}>
               <span className="network-file-name"><button type="button" className="network-file-check" role="checkbox" aria-checked={selected.has(directory.name)} aria-label={`${t('selectItem')}: ${directory.name}`} onClick={(event) => { event.stopPropagation(); toggleSelect(directory.name) }} onDoubleClick={(event) => event.stopPropagation()}>{selected.has(directory.name) && <Icon name="check" size={11} />}</button><span className="network-file-icon"><Icon name="folder" size={20} /></span><strong data-tooltip={directory.name}>{directory.name}</strong></span><span>—</span><span>{directory.modifiedAt ? dateFormatter.format(new Date(directory.modifiedAt)) : '—'}</span>
               <span className="network-file-actions">
-                <button type="button" data-tooltip={t('addDirectoryToLibrary')} aria-label={t('addDirectoryToLibrary')} onClick={(event) => { event.stopPropagation(); void importDirectory(directory) }}><Icon name="library" size={15} /></button>
+                {/^bdmv$/i.test(directory.name) ? blurayAction(entryPath(directory.name)) : (
+                  <button type="button" data-tooltip={t('addDirectoryToLibrary')} aria-label={t('addDirectoryToLibrary')} onClick={(event) => { event.stopPropagation(); void importDirectory(directory) }}><Icon name="library" size={15} /></button>
+                )}
                 <button type="button" data-tooltip={t('downloadDirectory')} aria-label={t('downloadDirectory')} onClick={(event) => { event.stopPropagation(); void downloadDirectory(directory) }}><Icon name="download" size={15} /></button>
                 <button type="button" data-tooltip={t('open')} aria-label={t('open')} onClick={(event) => { event.stopPropagation(); enterDir(directory) }}><Icon name="chevronRight" size={16} /></button>
               </span>
@@ -711,15 +726,20 @@ function BrowserPage() {
           ))}
           {!loading && !error && files.map((file) => {
             const media = MEDIA_RE.test(file.name)
+            const discIndex = /^index\.bdmv$/i.test(file.name)
+            const discImage = /\.iso$/i.test(file.name)
+            const disc = discIndex || discImage
             const checked = selected.has(file.name)
             return (
-              <div key={`f-${file.name}`} data-item-reveal={`file:${file.name}`} className={`network-file-row ${media ? 'media-file' : ''} ${checked ? 'selected' : ''}`} onDoubleClick={() => void playRemote(file)}>
+              <div key={`f-${file.name}`} data-item-reveal={`file:${file.name}`} className={`network-file-row ${media || disc ? 'media-file' : ''} ${checked ? 'selected' : ''}`} onDoubleClick={() => void (disc ? playBluray(discImage ? entryPath(file.name) : path, discImage) : playRemote(file))}>
                 <span className="network-file-name">
                   <button type="button" className="network-file-check" role="checkbox" aria-checked={checked} aria-label={`${t('selectItem')}: ${file.name}`} onClick={(event) => { event.stopPropagation(); toggleSelect(file.name) }} onDoubleClick={(event) => event.stopPropagation()}>{checked && <Icon name="check" size={11} />}</button>
-                  <span className="network-file-icon"><Icon name={fileIcon(file.name, media)} size={18} /></span><strong data-tooltip={file.name}>{file.name}</strong>
+                  <span className="network-file-icon"><Icon name={disc ? 'disc' : fileIcon(file.name, media)} size={18} /></span><strong data-tooltip={file.name}>{file.name}</strong>
                 </span>
                 <span>{formatBytes(file.size)}</span><span>{file.modifiedAt ? dateFormatter.format(new Date(file.modifiedAt)) : '-'}</span>
                 <span className="network-file-actions">
+                  {discIndex && blurayAction(path)}
+                  {discImage && blurayAction(entryPath(file.name), true)}
                   {media && <button type="button" data-tooltip={t('play')} aria-label={t('play')} onClick={(event) => { event.stopPropagation(); void playRemote(file) }}><Icon name="play" size={15} /></button>}
                   <button type="button" data-tooltip={t('download')} aria-label={t('download')} onClick={(event) => { event.stopPropagation(); void startDownload(source.id, entryPath(file.name)) }}><Icon name="download" size={15} /></button>
                 </span>
@@ -731,6 +751,7 @@ function BrowserPage() {
         </div>
       {selectedEntries.length > 0 && (
         <div className="network-selection-bar">
+          <LiquidGlass pane />
           <span><Icon name="check" size={15} />{t('selectedCount', { count: selectedEntries.length })}</span>
           <button type="button" className="network-quiet-action" onClick={() => setSelected(new Set())}>{t('cancel')}</button>
           <button type="button" className="network-secondary-action" disabled={selectedMedia.length === 0 && selectedDirectories.length === 0} onClick={() => void importSelected()}><Icon name="library" size={16} />{t('addSelectedToLibrary')}</button>
@@ -745,4 +766,8 @@ function BrowserPage() {
 
 function NetworkBrowserSkeleton() {
   return <div className="network-browser-skeleton" aria-hidden>{[0, 1, 2, 3, 4].map((item) => <div key={item}><span /><span /><span /></div>)}</div>
+}
+
+function showCurrentBreadcrumb(element: HTMLElement | null) {
+  if (element) element.scrollLeft = element.scrollWidth
 }

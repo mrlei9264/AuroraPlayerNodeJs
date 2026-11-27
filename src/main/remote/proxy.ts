@@ -1,7 +1,19 @@
 import http from 'http'
+import { randomUUID } from 'node:crypto'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ImageFile } from '../playback/blurayUdf'
+import { streamImageFile, streamLocalImageFile, type TemporaryImageClipUrls } from '../playback/remoteBlurayImage'
 import { RemoteSourceManager } from './manager'
 import { mimeOf, safeBaseName } from '../util'
 import { Logger } from '../system/diagnostics'
+
+type ImageClipSource = { kind: 'remote'; sourceId: number; path: string } | { kind: 'local'; path: string }
+interface ImageClipRegistration {
+  source: ImageClipSource
+  files: Map<string, ImageFile>
+  controller?: AbortController
+}
 
 export class RemoteStreamProxy {
   // Keep range responses available in Chromium's media cache for a short,
@@ -15,6 +27,8 @@ export class RemoteStreamProxy {
   private bytesServed = 0
   private active = new Set<http.ServerResponse>()
   private statCache = new Map<string, { size: number | null; expiresAt: number }>()
+  private imageClips = new Map<string, ImageClipRegistration>()
+  private temporaryImageClips = new Map<string, ImageClipRegistration>()
 
   constructor(
     private manager: RemoteSourceManager,
@@ -30,6 +44,38 @@ export class RemoteStreamProxy {
 
   bytesRead(): number {
     return this.bytesServed
+  }
+
+  registerImageClips(sourceId: number, path: string, files: Map<string, ImageFile>): (clip: string) => string {
+    const id = randomUUID()
+    this.imageClips.set(id, { source: { kind: 'remote', sourceId, path }, files })
+    if (this.imageClips.size > 8) this.imageClips.delete(this.imageClips.keys().next().value!)
+    return this.imageClipUrls(id)
+  }
+
+  registerTemporaryImageClips(sourceId: number, path: string, files: Map<string, ImageFile>): TemporaryImageClipUrls {
+    return this.registerCoverClips({ kind: 'remote', sourceId, path }, files)
+  }
+
+  registerLocalImageClips(path: string, files: Map<string, ImageFile>): TemporaryImageClipUrls {
+    return this.registerCoverClips({ kind: 'local', path }, files)
+  }
+
+  private registerCoverClips(source: ImageClipSource, files: Map<string, ImageFile>): TemporaryImageClipUrls {
+    const id = randomUUID()
+    const controller = new AbortController()
+    // A cover job must not evict clip URLs from a disc still playing.
+    this.temporaryImageClips.set(id, { source, files, controller })
+    return Object.assign(this.imageClipUrls(id), {
+      dispose: () => {
+        this.temporaryImageClips.delete(id)
+        controller.abort()
+      },
+    })
+  }
+
+  private imageClipUrls(id: string): (clip: string) => string {
+    return (clip) => `http://127.0.0.1:${this.port}/disc/${this.token}/${id}/${clip}.m2ts`
   }
 
   start(): Promise<number> {
@@ -52,10 +98,13 @@ export class RemoteStreamProxy {
   stop(): void {
     for (const res of this.active) res.destroy()
     this.active.clear()
+    this.imageClips.clear()
+    for (const { controller } of this.temporaryImageClips.values()) controller?.abort()
+    this.temporaryImageClips.clear()
     this.server.close()
   }
 
-  private parseUrl(raw: string): { token: string; sourceId: number; path: string } | null {
+  private parseUrl(raw: string): { token: string; sourceId: number; path: string; isolated: boolean } | null {
     try {
       const u = new URL(raw, 'http://127.0.0.1')
       const m = u.pathname.match(/^\/s\/([^/]+)/)
@@ -63,7 +112,7 @@ export class RemoteStreamProxy {
       const sourceId = Number(u.searchParams.get('source'))
       const p = u.searchParams.get('path') ?? ''
       if (!sourceId || !p) return null
-      return { token: m[1], sourceId, path: p }
+      return { token: m[1], sourceId, path: p, isolated: u.searchParams.get('isolated') === '1' }
     } catch {
       return null
     }
@@ -80,6 +129,10 @@ export class RemoteStreamProxy {
       res.end()
       return
     }
+    if (req.url.startsWith('/disc/')) {
+      void this.serveImageClip(req, res, req.url)
+      return
+    }
     const parsed = this.parseUrl(req.url)
     if (!parsed || parsed.token !== this.token) {
       res.writeHead(403)
@@ -94,13 +147,63 @@ export class RemoteStreamProxy {
     void this.serve(req, res, parsed)
   }
 
-  private async statSize(sourceId: number, path: string): Promise<number | null> {
+  private async serveImageClip(req: http.IncomingMessage, res: http.ServerResponse, url: string): Promise<void> {
+    const match = /^\/disc\/([^/]+)\/([\da-f-]+)\/(\d{5})\.m2ts$/.exec(url)
+    if (!match || match[1] !== this.token) {
+      res.writeHead(403).end()
+      return
+    }
+    const image = this.imageClips.get(match[2]) ?? this.temporaryImageClips.get(match[2])
+    const source = image?.source
+    const file = image?.files.get(match[3])
+    if (!source || !file || (source.kind === 'remote' && !this.manager.getSource(source.sourceId))) {
+      res.writeHead(404).end()
+      return
+    }
+    const range = parseByteRange(req.headers.range, file.size)
+    if (range === 'invalid') {
+      this.rangeNotSatisfiable(res, file.size)
+      return
+    }
+    const start = range?.start ?? 0
+    const end = range?.end ?? file.size - 1
+    const length = end - start + 1
+    res.writeHead(range ? 206 : 200, {
+      'Content-Type': 'video/mp2t',
+      'Accept-Ranges': 'bytes',
+      'Content-Length': length,
+      ...(range ? { 'Content-Range': `bytes ${start}-${end}/${file.size}` } : {}),
+    })
+    if (req.method === 'HEAD') {
+      res.end()
+      return
+    }
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    res.once('close', abort)
+    this.active.add(res)
+    const signal = image.controller ? AbortSignal.any([controller.signal, image.controller.signal]) : controller.signal
+    const stream = Readable.from(source.kind === 'local'
+      ? streamLocalImageFile(source.path, file, start, length, signal)
+      : streamImageFile(this.manager, source.sourceId, source.path, file, start, length, signal))
+    if (source.kind === 'remote') stream.on('data', (chunk: Buffer) => { this.bytesServed += chunk.length })
+    try {
+      await pipeline(stream, res)
+    } catch (error) {
+      if (!signal.aborted) this.logger.warn('proxy', 'Blu-ray image stream failed', error)
+    } finally {
+      this.active.delete(res)
+      res.removeListener('close', abort)
+    }
+  }
+
+  private async statSize(sourceId: number, path: string, isolated: boolean): Promise<number | null> {
     const key = `${sourceId}:${path}`
     const cached = this.statCache.get(key)
     if (cached && cached.expiresAt > Date.now()) return cached.size
     let size: number | null = null
     try {
-      const stat = await this.manager.stat(sourceId, path)
+      const stat = await (isolated ? this.manager.statIsolated(sourceId, path) : this.manager.stat(sourceId, path))
       size = typeof stat?.size === 'number' && Number.isSafeInteger(stat.size) && stat.size >= 0 ? stat.size : null
     } catch {
       size = null
@@ -110,13 +213,13 @@ export class RemoteStreamProxy {
     return size
   }
 
-  private async serve(req: http.IncomingMessage, res: http.ServerResponse, parsed: { sourceId: number; path: string }): Promise<void> {
+  private async serve(req: http.IncomingMessage, res: http.ServerResponse, parsed: { sourceId: number; path: string; isolated: boolean }): Promise<void> {
     // URLSearchParams has already decoded this value. Decoding it again can
     // throw for a literal percent in a valid remote filename and leaves the
     // request promise rejected outside the HTTP handler.
     const fileName = safeBaseName(parsed.path)
     const mime = mimeOf(fileName)
-    const size = await this.statSize(parsed.sourceId, parsed.path)
+    const size = await this.statSize(parsed.sourceId, parsed.path, parsed.isolated)
 
     if (req.destroyed || res.destroyed) return
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined
@@ -154,9 +257,11 @@ export class RemoteStreamProxy {
       return
     }
 
-try {
+    try {
       const result = await Promise.race([
-        this.manager.openStream(parsed.sourceId, parsed.path, start, end),
+        parsed.isolated
+          ? this.manager.openDownloadStream(parsed.sourceId, parsed.path, start, end)
+          : this.manager.openStream(parsed.sourceId, parsed.path, start, end),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('stream open timeout')), 15000))
       ])
       if (req.destroyed || res.destroyed) {

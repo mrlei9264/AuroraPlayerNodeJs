@@ -1,16 +1,17 @@
-/* Shared hover/focus hints, matching the library's compact blue help bubble. */
+/* Shared hover and keyboard focus hints. */
 :root .app-tooltip {
-  position: fixed;
+  --liquid-pane-tint: color-mix(in srgb, var(--bg1) 78%, transparent);
+  isolation: isolate;
   z-index: var(--z-tooltip, 700);
   width: max-content;
   max-width: min(360px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow: hidden;
   padding: 7px 10px;
-  border: 1px solid rgb(128 205 255 / .30);
+  border: 1px solid color-mix(in srgb, var(--accent-end) 32%, var(--bg2));
   border-radius: 8px;
-  background: rgb(7 25 43 / .96);
-  color: #e8f2fc;
+  background: color-mix(in srgb, var(--bg1) 91%, var(--accent));
+  color: var(--fg0);
   box-shadow: 0 8px 24px rgb(0 0 0 / .28);
   font-family: var(--font-family, inherit);
   font-size: calc(12px * var(--font-scale, 1));
@@ -22,4 +23,12 @@
   overflow-wrap: anywhere;
   pointer-events: none;
   -webkit-app-region: no-drag;
+}
+
+#root .app-tooltip:has(> .liquid-pane-optics[data-liquid-ready]) {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent-end) 17%, transparent), transparent 65%),
+    var(--liquid-pane-tint) !important;
+  border-color: color-mix(in srgb, var(--accent-end) 45%, transparent) !important;
+  box-shadow: 0 7px 19px color-mix(in srgb, var(--shadow) 75%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--accent-end) 40%, transparent) !important;
 }

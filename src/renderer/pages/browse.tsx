@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react'
+import { LiquidGlass } from '../shared/liquidGlass'
 import { useRuntime } from '../core/runtime'
 import { MediaTile, MediaRow, EmptyState, PageHeader, SearchBox, FilterChips } from '../shared/ui'
 import { Icon } from '../core/icons'
@@ -64,6 +65,7 @@ export function BrowsePage({ kind }: { kind: BrowseKind }) {
       </PageHeader>
 
       <div className="browse-toolbar">
+        <LiquidGlass pane />
         <FilterChips
           value={filter}
           onChange={(v) => setFilter(v as typeof filter)}
