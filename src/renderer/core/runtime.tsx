@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { I, E } from '../../shared/channels'
+import { INTERFACE_PREFERENCE_KEYS, type ConfigurationExportResult, type ConfigurationImportChoice, type ConfigurationImportResult, type InterfacePreferences } from '../../shared/configuration'
 import type {
   MediaItem,
   MediaKind,
@@ -35,6 +36,33 @@ import { buildTheme, injectThemeVars } from './theme'
 export const p = <T,>(channel: string, ...args: unknown[]): Promise<T> =>
   window.aurora.invoke(channel as never, ...args) as Promise<T>
 
+type StoredPreference = keyof typeof INTERFACE_PREFERENCE_KEYS
+const storedPreferences = Object.keys(INTERFACE_PREFERENCE_KEYS) as StoredPreference[]
+
+function preferenceStorage(key: StoredPreference): Storage {
+  return key === 'libraryBrowse' || key === 'libraryScroll' ? window.sessionStorage : window.localStorage
+}
+
+function applyInterfacePreferences(preferences: InterfacePreferences, legacy = false): void {
+  for (const key of storedPreferences) {
+    if (legacy && key !== 'libraryView' && key !== 'librarySort' && key !== 'networkSidebarWidth') continue
+    const storage = preferenceStorage(key)
+    const storageKey = INTERFACE_PREFERENCE_KEYS[key]
+    const value = preferences[key]
+    if (value === undefined) storage.removeItem(storageKey)
+    else storage.setItem(storageKey, value)
+  }
+}
+
+function applyPlaybackControls(engine: PlayerEngine, value: string | undefined): void {
+  if (!value) return
+  const { speed, muted, repeatMode, shuffle } = JSON.parse(value) as Pick<SessionState, 'speed' | 'muted' | 'repeatMode' | 'shuffle'>
+  engine.setSpeed(speed)
+  engine.setMuted(muted)
+  engine.setRepeatMode(repeatMode)
+  engine.setShuffle(shuffle)
+}
+
 export interface CtxMenuItem {
   id?: string
   label?: string
@@ -65,6 +93,7 @@ export interface PlaybackPreparation {
 interface ToastOptions {
   title?: string
   action?: ToastItem['action']
+  persist?: boolean
 }
 
 export interface DialogRequest {
@@ -135,6 +164,8 @@ interface RuntimeApi {
   engine: PlayerEngine
   t: (key: TKey | string, vars?: Record<string, string | number>) => string
   patchSettings: (partial: Partial<AppSettingsData>) => Promise<AppSettingsData>
+  exportConfiguration: (password: string, includeLocalMedia: boolean) => Promise<ConfigurationExportResult>
+  importConfiguration: (password?: string | null, choice?: ConfigurationImportChoice) => Promise<ConfigurationImportResult>
   toast: (kind: ToastItem['kind'], message: string, options?: ToastOptions) => void
   dismissToast: (id: number) => void
   pauseToast: (id: number) => void
@@ -398,8 +429,10 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     const duration = Math.max(minimumDuration, Math.min(12000, 3300 + message.length * 42))
     const record: NotificationRecord = { id: recordId, kind, title, message, createdAt }
     setToasts((prev) => [...prev.slice(-4), { id, recordId, kind, title, message, createdAt, action: options?.action }])
-    setNotificationHistory((prev) => [record, ...prev].slice(0, 500))
-    void p<NotificationRecord>(I.notificationsAppend, record).catch(() => void 0)
+    if (options?.persist !== false) {
+      setNotificationHistory((prev) => [record, ...prev].slice(0, 500))
+      void p<NotificationRecord>(I.notificationsAppend, record).catch(() => void 0)
+    }
     scheduleToast(id, duration)
   }, [scheduleToast, t])
 
@@ -482,13 +515,19 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     if (pending?.preparation === preparation) pending.show?.(true)
   }, [])
 
+  const queueSettingsOperation = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
+    const result = settingsSaveQueue.current.then(operation)
+    settingsSaveQueue.current = result.then(() => undefined, () => undefined)
+    return result
+  }, [])
+
   const patchSettings = useCallback((partial: Partial<AppSettingsData>) => {
     const request = Symbol()
     pendingSettings.current.set(request, partial)
     setSettings((current) => current ? { ...current, ...partial } : current)
 
     // Keep optimistic colors visible while older settings saves are acknowledged.
-    const saved = settingsSaveQueue.current.then(async () => {
+    return queueSettingsOperation(async () => {
       try {
         const snapshot = await p<AppSettingsData>(I.settingsPatch, partial)
         confirmedSettings.current = snapshot
@@ -499,9 +538,35 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
         if (snapshot) applySettingsSnapshot(snapshot)
       }
     })
-    settingsSaveQueue.current = saved.then(() => undefined, () => undefined)
-    return saved
-  }, [applySettingsSnapshot])
+  }, [applySettingsSnapshot, queueSettingsOperation])
+
+  const exportConfiguration = useCallback((password: string, includeLocalMedia: boolean) => queueSettingsOperation(async () => {
+    if (volumePersistTimerRef.current) {
+      window.clearTimeout(volumePersistTimerRef.current)
+      volumePersistTimerRef.current = 0
+      await p(I.settingsPatch, { playbackVolume: volumeRef.current })
+    }
+    const { speed, muted, repeatMode, shuffle } = sessionRef.current
+    const preferences: InterfacePreferences = { playbackControls: JSON.stringify({ speed, muted, repeatMode, shuffle }) }
+    for (const key of storedPreferences) {
+      const value = preferenceStorage(key).getItem(INTERFACE_PREFERENCE_KEYS[key])
+      if (value !== null) preferences[key] = value
+    }
+    engine.persistPlaybackProgress()
+    return p<ConfigurationExportResult>(I.configurationExport, preferences, password, includeLocalMedia)
+  }), [engine, queueSettingsOperation])
+
+  const importConfiguration = useCallback((password?: string | null, choice?: ConfigurationImportChoice) => queueSettingsOperation(async () => {
+    const result = await p<ConfigurationImportResult>(I.configurationImport, password, choice)
+    if (result.status !== 'imported') return result
+    window.clearTimeout(volumePersistTimerRef.current)
+    volumePersistTimerRef.current = 0
+    volumeRef.current = result.settings.playbackVolume
+    engine.setVolume(volumeRef.current)
+    applySettingsSnapshot(result.settings)
+    applyInterfacePreferences(result.preferences, result.legacy)
+    return result
+  }), [applySettingsSnapshot, engine, queueSettingsOperation])
 
   const playRequest = useCallback(
     async (
@@ -1090,12 +1155,25 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     const boot = async () => {
       const s = await p<AppSettingsData>(I.settingsGet)
       if (!mounted) return
-      await initMediaBase()
+      volumeRef.current = s.playbackVolume
+      engine.setVolume(volumeRef.current)
+      try {
+        const preferences = await p<InterfacePreferences | null>(I.configurationPreferencesGet)
+        if (!mounted) return
+        if (preferences) {
+          applyInterfacePreferences(preferences)
+          applyPlaybackControls(engine, preferences.playbackControls)
+          await p(I.configurationPreferencesApplied)
+        }
+      } catch (error) {
+        console.warn('[Runtime] Could not restore interface preferences', error)
+        if (mounted) toast('error', s.language === 'zh' ? '界面偏好未能恢复，下次启动时将重试。' : 'Interface preferences could not be restored. Aurora Player will retry on the next launch.', { persist: false })
+      }
+      const [lib] = await Promise.all([p<MediaItem[]>(I.libraryGet), initMediaBase()])
       if (!mounted) return
-      engine.setVolume(s.playbackVolume)
+      setLibrary(lib)
       applySettingsSnapshot(s)
-      const [lib, q, pl, src, fld, dls, dlOptions, prb, info, wst, notifications] = await Promise.all([
-        p<MediaItem[]>(I.libraryGet),
+      const [q, pl, src, fld, dls, dlOptions, prb, info, wst, notifications] = await Promise.all([
         p<QueueEntry[]>(I.queueGet),
         p<Playlist[]>(I.playlistsGet),
         p<RemoteSource[]>(I.sourcesList),
@@ -1108,7 +1186,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
         p<NotificationRecord[]>(I.notificationsList)
       ])
       if (!mounted) return
-      setLibrary(lib)
       setQueue(q)
       setPlaylists(pl)
       setSources(src)
@@ -1208,6 +1285,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const unsubs: (() => void)[] = []
     unsubs.push(window.aurora.on(E.settingsChanged, applySettingsSnapshot))
+    unsubs.push(window.aurora.on<DownloadOptions>(E.downloadOptionsChanged, setDownloadOptions))
     unsubs.push(window.aurora.on(E.libraryChanged, (items: MediaItem[]) => setLibrary(items)))
     unsubs.push(window.aurora.on(E.queueChanged, (q: QueueEntry[]) => setQueue(q)))
     unsubs.push(window.aurora.on(E.playlistsChanged, (pl: Playlist[]) => setPlaylists(pl)))
@@ -1350,6 +1428,8 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     requestProbe,
     cancelProbe,
     patchSettings,
+    exportConfiguration,
+    importConfiguration,
     windowMinimize,
     windowMaximizeToggle,
     windowClose,

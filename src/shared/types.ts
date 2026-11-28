@@ -338,6 +338,8 @@ export interface NotificationItem {
   action?: { label: string; handler: () => void }
 }
 
+export const DOWNLOAD_FILE_NOT_IN_BACKUP = 'download-file-not-in-backup'
+
 export interface DownloadTask {
   id: number
   sourceId: number

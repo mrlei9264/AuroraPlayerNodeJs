@@ -10,23 +10,24 @@ import { AudioArtwork } from './mediaArtwork'
 import { CoverGenerationIndicator } from '../shared/coverGenerationIndicator'
 
 export function HomePage() {
-  const { t, library, session, settings, play, addMediaDialog } = useRuntime()
+  const { t, library, session, settings, play, addMediaDialog, navigate } = useRuntime()
   const { sceneRef, contentRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
   const resumeEnabled = settings?.resumePlayback ?? true
 
-  const playable = useMemo(() => library.filter((item) => !item.isImage && item.sourceAvailable), [library])
+  const media = useMemo(() => library.filter((item) => !item.isImage), [library])
   const playbackHistory = useMemo(
-    () => playable
+    () => media
       .filter((item) => item.lastPlayedAt > 0)
       .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt),
-    [playable]
+    [media]
   )
-  const recent = useMemo(() => [...playable].sort((a, b) => b.addedAt - a.addedAt), [playable])
+  const recent = useMemo(() => [...media].sort((a, b) => b.addedAt - a.addedAt), [media])
   const featured = useMemo(() => {
-    const current = session.mediaId == null ? null : playable.find((item) => item.id === session.mediaId)
-    const resumable = resumeEnabled ? playbackHistory.find((item) => !isPlaybackComplete(item)) : playbackHistory[0]
-    return current ?? resumable ?? playbackHistory[0] ?? recent[0] ?? null
-  }, [playbackHistory, playable, recent, resumeEnabled, session.mediaId])
+    const current = media.find((item) => item.id === session.mediaId && item.sourceAvailable)
+    const availableHistory = playbackHistory.filter((item) => item.sourceAvailable)
+    const resumable = resumeEnabled ? availableHistory.find((item) => !isPlaybackComplete(item)) : undefined
+    return current ?? resumable ?? availableHistory[0] ?? recent.find((item) => item.sourceAvailable) ?? null
+  }, [playbackHistory, media, recent, resumeEnabled, session.mediaId])
 
   const railItems = playbackHistory.length ? playbackHistory.slice(0, 4) : recent.slice(0, 4)
 
@@ -40,6 +41,15 @@ export function HomePage() {
 
       {featured ? (
         <HeroMediaPanel key={featured.id} item={featured} onPlay={() => void play([featured.id], 0)} />
+      ) : media.length > 0 ? (
+        <section className="prism-home-feature" aria-labelledby="home-unavailable-title">
+          <h1 id="home-unavailable-title">{t('libraryUnavailable')}</h1>
+          <button type="button" className="prism-hero-action liquid-surface" onClick={() => navigate({ section: 'library' })}>
+            <LiquidGlass />
+            <Icon name="library" size={23} />
+            {t('openLibrary')}
+          </button>
+        </section>
       ) : (
         <section className="prism-home-feature prism-home-empty" aria-labelledby="home-empty-title">
           <h1 id="home-empty-title">{t('libraryEmpty')}</h1>
@@ -57,7 +67,10 @@ export function HomePage() {
           <h2 id="home-history-title">{t(playbackHistory.length ? 'recentlyPlayed' : 'recentArchives')}</h2>
           <div className="prism-recent-list">
             {railItems.map((item) => (
-              <CinemaCard key={item.id} item={item} featured={item.id === featured?.id} onPlay={() => void play([item.id], 0)} />
+              <CinemaCard key={item.id} item={item} featured={item.id === featured?.id} onActivate={() => {
+                if (item.sourceAvailable) void play([item.id], 0)
+                else navigate({ section: 'library', mediaId: item.id })
+              }} />
             ))}
           </div>
         </aside>
@@ -117,13 +130,14 @@ function MediaMetadata({ item }: { item: MediaItem }) {
   )
 }
 
-function CinemaCard({ item, onPlay, featured }: { item: MediaItem; onPlay: () => void; featured: boolean }) {
-  const { settings } = useRuntime()
+function CinemaCard({ item, onActivate, featured }: { item: MediaItem; onActivate: () => void; featured: boolean }) {
+  const { settings, t } = useRuntime()
   const resumeEnabled = settings?.resumePlayback ?? true
   const progress = resumeEnabled && item.duration > 0 ? Math.min(100, Math.max(0, item.lastPosition / item.duration * 100)) : 0
   const title = displayMediaTitle(item.title, item.fileName)
+  const label = item.sourceAvailable ? title : `${title} · ${t('libraryUnavailable')}`
   return (
-    <button className={`cinema-card ${featured ? 'is-featured' : ''}`} onClick={onPlay} data-tooltip={title} aria-label={title} aria-current={featured ? 'true' : undefined}>
+    <button className={`cinema-card ${featured ? 'is-featured' : ''}`} onClick={onActivate} data-tooltip={label} aria-label={label} aria-current={featured ? 'true' : undefined}>
       <div className={item.isAudio ? 'cinema-card-image audio-art' : 'cinema-card-image'}>
         {item.isAudio
           ? <AudioArtwork artwork={item.coverPath ? coverUrl(item.coverPath) : null} seed={item.id} thumbnail />
@@ -131,7 +145,7 @@ function CinemaCard({ item, onPlay, featured }: { item: MediaItem; onPlay: () =>
             ? <img src={coverUrl(item.coverPath)} alt="" />
             : <MediaArtworkFallback kind="video" compact />}
         {!item.isAudio && <CoverGenerationIndicator mediaId={item.id} compact />}
-        <div className="cinema-card-play"><Icon name="play" size={20} /></div>
+        <div className="cinema-card-play"><Icon name={item.sourceAvailable ? 'play' : 'info'} size={20} /></div>
         {resumeEnabled && <div className="cinema-card-track" aria-hidden="true"><i style={{ width: `${progress}%` }} /></div>}
       </div>
       <span className="cinema-card-title">{title}</span>

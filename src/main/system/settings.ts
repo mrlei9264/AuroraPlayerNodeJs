@@ -9,6 +9,7 @@ import { DEFAULT_APP_SETTINGS, type AppSettingsData } from '../../shared/setting
 import { colorThemeAt, normalizeColorThemeIndex } from '../../shared/colorThemes'
 import type { CredentialStore } from '../remote/credentials'
 import { makeAppIcon } from '../util'
+import { writeFileAtomically } from './atomicFile'
 
 export type { AppSettingsData }
 
@@ -71,16 +72,16 @@ export class SettingsStore {
     this.data[key] = value
   }
 
-  patch(partial: Partial<AppSettingsData>): void {
-    const normalizedPartial = sanitizeSettings(partial)
-    let changed = false
-    for (const [k, v] of Object.entries(normalizedPartial)) {
-      if ((this.data as unknown as Record<string, unknown>)[k] !== v) {
-        changed = true
-        ;(this.data as unknown as Record<string, unknown>)[k] = v
-      }
+  patch(partial: Partial<AppSettingsData>, immediate = false): void {
+    const next = { ...this.data, ...sanitizeSettings(partial) }
+    if (immediate) {
+      this.writeSnapshot(next)
+      if (this.saveTimer) clearTimeout(this.saveTimer)
+      this.saveTimer = null
+    } else if ((Object.keys(next) as (keyof AppSettingsData)[]).some((key) => next[key] !== this.data[key])) {
+      this.persist()
     }
-    if (changed) this.persist()
+    this.data = next
   }
 
   flush(): void {
@@ -107,16 +108,21 @@ export class SettingsStore {
 
   private writeToDisk(): void {
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true })
-      const { proxyPassword: _protectedCredential, ...persisted } = this.data
-      fs.writeFileSync(this.file, JSON.stringify(persisted, null, 2), 'utf8')
+      this.writeSnapshot(this.data)
     } catch (err) {
       console.error('[settings] save failed', err)
     }
   }
+
+  private writeSnapshot(settings: AppSettingsData): void {
+    const { proxyPassword: _protectedCredential, ...persisted } = settings
+    writeFileAtomically(this.file, JSON.stringify(persisted, null, 2))
+  }
 }
 
 export class AppSettings {
+  private pendingChange = Promise.resolve()
+
   constructor(
     private store: SettingsStore,
     private broadcast: (channel: string, payload: unknown) => void,
@@ -127,21 +133,34 @@ export class AppSettings {
   init(): void {
     ipcMain.handle(I.settingsGet, () => this.store.all())
     ipcMain.handle(I.fontsList, () => getAvailableFontFamilies())
-    ipcMain.handle(I.settingsPatch, async (_e, partial: Partial<AppSettingsData>) => {
-      const safe: Partial<AppSettingsData> = {}
-      for (const [key, value] of Object.entries(partial ?? {})) {
-        if (key in DEFAULT_APP_SETTINGS) (safe as Record<string, unknown>)[key] = value
-      }
-      this.store.patch(safe)
-      if (safe.proxyPassword !== undefined) await this.persistProxyPassword(safe.proxyPassword)
-      this.broadcast(E.settingsChanged, this.store.all())
-      const changedKeys = Object.keys(safe) as (keyof AppSettingsData)[]
-      for (const key of changedKeys) this.applySystemEffects(key)
-      await this.onSettingsChanged(this.store.all(), changedKeys)
-      return this.store.all()
-    })
+    ipcMain.handle(I.settingsPatch, (_e, partial: Partial<AppSettingsData>) => this.applyPatch(partial))
     this.applySystemEffects('accentIndex')
     this.applySystemEffects('appIcon')
+  }
+
+  applyPatch(partial: Partial<AppSettingsData>, immediate = false): Promise<AppSettingsData> {
+    const saved = this.pendingChange.then(async () => {
+      const safe = sanitizeSettings(partial)
+      const keys = Object.keys(safe) as (keyof AppSettingsData)[]
+      const changedKeys = immediate ? keys.filter((key) => safe[key] !== this.store.get(key)) : keys
+      const previousPassword = this.store.get('proxyPassword')
+      const password = safe.proxyPassword
+      const passwordChanged = password !== undefined && password !== previousPassword
+      if (passwordChanged) await this.persistProxyPassword(password)
+      try {
+        this.store.patch(safe, immediate)
+      } catch (error) {
+        if (passwordChanged) await this.persistProxyPassword(previousPassword)
+        throw error
+      }
+      const snapshot = this.store.all()
+      this.broadcast(E.settingsChanged, snapshot)
+      for (const key of changedKeys) this.applySystemEffects(key)
+      await this.onSettingsChanged(snapshot, changedKeys)
+      return snapshot
+    })
+    this.pendingChange = saved.then(() => undefined, () => undefined)
+    return saved
   }
 
   private applySystemEffects(key: keyof AppSettingsData): void {
@@ -162,7 +181,7 @@ export class AppSettings {
 
 }
 
-function sanitizeSettings(input: unknown): Partial<AppSettingsData> {
+export function sanitizeSettings(input: unknown): Partial<AppSettingsData> {
   if (!input || typeof input !== 'object') return {}
   const raw = input as Record<string, unknown>
   const result: Partial<AppSettingsData> = {}
@@ -174,7 +193,7 @@ function sanitizeSettings(input: unknown): Partial<AppSettingsData> {
   if (typeof raw.fontFamily === 'string') result.fontFamily = raw.fontFamily
   if ([12, 13, 14, 15, 16].includes(Number(raw.fontSize))) result.fontSize = Number(raw.fontSize) as AppSettingsData['fontSize']
   if (Number.isFinite(raw.playbackVolume)) result.playbackVolume = Math.max(0, Math.min(100, Math.round(Number(raw.playbackVolume))))
-  for (const key of ['reducedMotion', 'reduceTransparency', 'enhancedAntialiasing', 'startupAnimationEnabled', 'backgroundImageEnabled', 'resumePlayback', 'performanceHudEnabled', 'autoplayNextMedia', 'proxyEnabled', 'proxyBypassLocal'] as const) {
+  for (const key of ['reducedMotion', 'reduceTransparency', 'startupAnimationEnabled', 'backgroundImageEnabled', 'resumePlayback', 'performanceHudEnabled', 'autoplayNextMedia', 'proxyEnabled', 'proxyBypassLocal'] as const) {
     if (typeof raw[key] === 'boolean') result[key] = raw[key]
   }
   if (raw.navigationPlayPrimaryAction === 'open-player' || raw.navigationPlayPrimaryAction === 'toggle-playback') result.navigationPlayPrimaryAction = raw.navigationPlayPrimaryAction

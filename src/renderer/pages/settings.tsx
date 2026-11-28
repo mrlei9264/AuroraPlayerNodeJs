@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { DEFAULT_APP_SETTINGS, type AppSettingsData } from '../../shared/settings'
+import type { ConfigurationImportChoice, ConfigurationImportConfirmation } from '../../shared/configuration'
 import { COLOR_THEMES } from '../../shared/colorThemes'
 import { Icon, type IconName } from '../core/icons'
 import { p, useRuntime } from '../core/runtime'
@@ -14,6 +15,11 @@ import { TabHighlight, TAB_CONTENT_TRANSITION } from '../shared/tabMotion'
 
 type SettingsCategory = 'general' | 'proxy' | 'appearance' | 'about'
 type DraftUpdater<T> = (update: (draft: T) => T) => void
+type BackupDialogRequest = { operation: 'export' | 'import'; issue?: string; includeLocalMedia?: boolean }
+type BackupDialogValue = { password: string; includeLocalMedia: boolean }
+type BackupDialogState =
+  | { kind: 'options'; request: BackupDialogRequest; close: (value: BackupDialogValue | null) => void }
+  | { kind: 'confirmation'; details: ConfigurationImportConfirmation; close: (choice: ConfigurationImportChoice | null) => void }
 
 // Keep the last settings panel in renderer memory only. It is restored when
 // navigating back during this app launch, but naturally resets after restart.
@@ -44,7 +50,6 @@ interface AppearanceDraft {
   startupAnimationEnabled: boolean
   reducedMotion: boolean
   reduceTransparency: boolean
-  enhancedAntialiasing: boolean
   backgroundImageEnabled: boolean
   backgroundImage: string
 }
@@ -73,6 +78,39 @@ const SETTINGS_COPY = {
     resumePlaybackDescription: 'Save playback progress and resume from it next time. Turning this off clears all saved positions and stops saving new progress. Recent playback history is kept.',
     performanceHud: 'Performance HUD',
     performanceHudDescription: 'Show CPU, GPU, memory usage in MB, and the application rendering refresh rate.',
+    configurationBackup: 'Full backup',
+    configurationBackupDescription: 'Move local media, playback history, playlists, download records, network sources, and settings. After import you can download files again from their original sources.',
+    configurationPassword: 'Backup passphrase',
+    configurationExportPasswordDescription: 'Leave the passphrase blank for an unencrypted backup. Backups with credentials or private links require a passphrase.',
+    configurationImportPasswordDescription: 'Enter the passphrase used when this backup was exported.',
+    configurationPasswordOptional: 'Backup passphrase (optional)',
+    configurationIncludeLocalMedia: 'Include local media files',
+    configurationIncludeLocalMediaDescription: 'Turn this off for a smaller backup. Library records and playback history are kept. Copy or relink local files separately.',
+    exportConfiguration: 'Export backup',
+    importConfiguration: 'Import backup',
+    configurationConfirmTitle: 'Import Aurora Player backup?',
+    configurationConfirmRestore: 'Aurora Player will restart with the restored data. Your current data will remain in its original directory.',
+    configurationConfirmLegacy: 'This older file contains settings only. To restore media, history, downloads, and credentials, export a full backup on the original computer.',
+    configurationConfirmDownloads: (count: number) => `This backup contains download records. Choose whether to download ${count} ${count === 1 ? 'file' : 'files'} from the original network sources after restart.`,
+    configurationConfirmLocalPaths: 'This backup contains local media records. If files have moved, relink them in the library.',
+    configurationRestoreRestart: 'Restore and restart',
+    configurationRestoreSettings: 'Import settings',
+    configurationRestoreLater: 'Keep records and download later',
+    configurationRestoreRedownload: 'Restore and download again',
+    configurationExported: 'Full backup exported',
+    configurationImported: 'Backup imported',
+    configurationLegacyImported: 'Settings imported from an older file. Export a full backup from the original computer to restore library, playback, and download records.',
+    configurationMissingAuthentication: 'These sources may need sign-in details on this device.',
+    configurationInvalid: 'This file is invalid or uses an unsupported backup format.',
+    configurationPasswordError: 'Enter the correct backup passphrase and try again.',
+    configurationPasswordRequired: 'Enter a backup passphrase to export saved credentials and private links.',
+    configurationUnavailableCredentials: 'Some credentials could not be read. Save the source password again or correct its SFTP key path in Network Media, then retry.',
+    configurationUnavailableFiles: 'Some files could not be read. Restore access to them and try the export again.',
+    configurationExportError: 'Unable to export the backup.',
+    configurationImportError: 'Unable to restore the backup.',
+    configurationExporting: 'Exporting backup…',
+    configurationImporting: 'Preparing restore…',
+    configurationRestarting: 'Restarting to restore backup…',
     enableProxy: 'Enable proxy',
     proxyType: 'Proxy type',
     server: 'Server',
@@ -107,8 +145,6 @@ const SETTINGS_COPY = {
     recommended: 'Recommended',
     startupAnimation: 'Startup animation',
     reduceTransparency: 'Reduce transparency',
-    enhancedAntialiasing: 'Enhanced anti-aliasing',
-    enhancedAntialiasingDescription: 'Smooths the audio visualizer and animated title. The system handles most interface text smoothing.',
     reduceMotion: 'Reduce motion',
     application: 'Application',
     version: 'Version',
@@ -168,6 +204,39 @@ const SETTINGS_COPY = {
     resumePlaybackDescription: '保存播放进度，下次打开时从上次位置继续。关闭时立即清除全部已保存进度，并停止保存新进度；最近播放记录仍保留。',
     performanceHud: '性能指标 HUD',
     performanceHudDescription: '显示 CPU、GPU、内存占用（MB）和程序实时渲染刷新率。',
+    configurationBackup: '完整备份',
+    configurationBackupDescription: '迁移本地媒体、播放历史、播放列表、下载记录、网络来源和设置。导入时可选择从原网络来源重新下载。',
+    configurationPassword: '备份口令',
+    configurationExportPasswordDescription: '不填口令将生成未加密备份。备份含网络凭据或私密链接时必须填写口令。',
+    configurationImportPasswordDescription: '请输入导出此备份时设置的口令。',
+    configurationPasswordOptional: '备份口令（可选）',
+    configurationIncludeLocalMedia: '包含本地媒体文件',
+    configurationIncludeLocalMediaDescription: '关闭后可大幅缩小备份，媒体库记录和播放历史仍会保留。本地文件需要另行复制或重新定位。',
+    exportConfiguration: '导出备份',
+    importConfiguration: '导入备份',
+    configurationConfirmTitle: '导入 Aurora Player 备份？',
+    configurationConfirmRestore: '恢复完成后，软件会重启并使用备份中的数据。当前数据会保留在原目录。',
+    configurationConfirmLegacy: '此旧版备份只包含配置。如需恢复媒体、播放历史、下载和凭据，请在原电脑上重新导出完整备份。',
+    configurationConfirmDownloads: (count: number) => `此备份保存了下载记录。可以选择在重启后从原网络来源依次重新下载 ${count} 个文件。`,
+    configurationConfirmLocalPaths: '此备份保存了本地媒体记录。若原文件路径有变化，可在媒体库中重新定位。',
+    configurationRestoreRestart: '恢复并重启',
+    configurationRestoreSettings: '导入配置',
+    configurationRestoreLater: '保留记录，稍后下载',
+    configurationRestoreRedownload: '恢复并重新下载',
+    configurationExported: '完整备份已导出',
+    configurationImported: '备份已导入',
+    configurationLegacyImported: '已导入旧版设置。要恢复媒体库、播放历史和下载记录，请在原电脑上重新导出完整备份。',
+    configurationMissingAuthentication: '以下网络来源可能需要在本机重新填写登录信息。',
+    configurationInvalid: '文件无效，或使用了不支持的备份格式。',
+    configurationPasswordError: '请输入正确的备份口令后重试。',
+    configurationPasswordRequired: '请输入备份口令，以导出已保存的凭据和私密链接。',
+    configurationUnavailableCredentials: '部分凭据无法读取。请在「网络媒体」中重新保存来源密码，或修正 SFTP 私钥路径后重试。',
+    configurationUnavailableFiles: '部分文件无法读取。请恢复对这些文件的访问后重新导出。',
+    configurationExportError: '无法导出备份。',
+    configurationImportError: '未能恢复备份。',
+    configurationExporting: '正在导出备份…',
+    configurationImporting: '正在准备恢复…',
+    configurationRestarting: '正在重启以恢复备份…',
     enableProxy: '启用代理',
     proxyType: '代理类型',
     server: '服务器',
@@ -202,8 +271,6 @@ const SETTINGS_COPY = {
     recommended: '推荐',
     startupAnimation: '启动动画',
     reduceTransparency: '降低透明效果',
-    enhancedAntialiasing: '增强抗锯齿',
-    enhancedAntialiasingDescription: '增强音频可视化和动态标题的边缘平滑。普通界面文字主要由系统处理。',
     reduceMotion: '减少动画',
     application: '应用程序',
     version: '版本',
@@ -285,14 +352,13 @@ function appearanceFrom(settings: AppSettingsData): AppearanceDraft {
     startupAnimationEnabled: settings.startupAnimationEnabled,
     reducedMotion: settings.reducedMotion,
     reduceTransparency: settings.reduceTransparency,
-    enhancedAntialiasing: settings.enhancedAntialiasing,
     backgroundImageEnabled: settings.backgroundImageEnabled,
     backgroundImage: settings.backgroundImage
   }
 }
 
 export function SettingsPage() {
-  const { t, settings, patchSettings, toast, appInfo, updateStatus, checkUpdate, openUpdatePage, openPath } = useRuntime()
+  const { t, settings, patchSettings, exportConfiguration, importConfiguration, toast, appInfo, updateStatus, checkUpdate, openUpdatePage, openPath } = useRuntime()
   const copy = SETTINGS_COPY[settings.language]
   const [category, setCategory] = useState<SettingsCategory>(() => lastSettingsCategory)
   const [general, setGeneral] = useState<GeneralDraft>(() => generalFrom(settings))
@@ -300,6 +366,10 @@ export function SettingsPage() {
   const [appearance, setAppearance] = useState<AppearanceDraft>(() => appearanceFrom(settings))
   const [showProxyPassword, setShowProxyPassword] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [backupDialog, setBackupDialog] = useState<BackupDialogState | null>(null)
+  const cancelBackupDialog = useRef<(() => void) | null>(null)
+  const [configurationOperation, setConfigurationOperation] = useState<'export' | 'import' | 'restart' | null>(null)
+  const [configurationIssue, setConfigurationIssue] = useState<{ message: string; items: string[] } | null>(null)
   const [categoryDirection, setCategoryDirection] = useState(1)
   const [restoreCycle, setRestoreCycle] = useState(0)
   const [restoreCategory, setRestoreCategory] = useState<SettingsCategory | null>(null)
@@ -310,7 +380,7 @@ export function SettingsPage() {
   const pendingPatchRef = useRef<Partial<AppSettingsData> | null>(null)
   const pendingErrorRef = useRef<string>(copy.generalError)
   const patchTimerRef = useRef<number | null>(null)
-  const flushPatch = () => {
+  const flushPatch = async () => {
     if (patchTimerRef.current !== null) {
       window.clearTimeout(patchTimerRef.current)
       patchTimerRef.current = null
@@ -318,16 +388,18 @@ export function SettingsPage() {
     const pending = pendingPatchRef.current
     if (!pending) return
     pendingPatchRef.current = null
-    const errorMessage = pendingErrorRef.current
-    void patchSettings(pending).catch(() => toast('error', errorMessage))
+    await patchSettings(pending)
   }
-  const flushPatchRef = useRef(flushPatch)
-  flushPatchRef.current = flushPatch
+  const flushPatchRef = useRef(() => {})
+  flushPatchRef.current = () => {
+    const message = pendingErrorRef.current
+    void flushPatch().catch(() => toast('error', message))
+  }
   const queuePatch = (partial: Partial<AppSettingsData>, errorMessage: string, immediate = false) => {
     pendingPatchRef.current = { ...pendingPatchRef.current, ...partial }
     pendingErrorRef.current = errorMessage
     if (immediate) {
-      flushPatch()
+      flushPatchRef.current()
       return
     }
     if (patchTimerRef.current !== null) window.clearTimeout(patchTimerRef.current)
@@ -380,7 +452,6 @@ export function SettingsPage() {
       startupAnimationEnabled: next.startupAnimationEnabled,
       reducedMotion: next.reducedMotion,
       reduceTransparency: next.reduceTransparency,
-      enhancedAntialiasing: next.enhancedAntialiasing,
       backgroundImageEnabled: next.backgroundImageEnabled,
       backgroundImage: next.backgroundImage
     }, copy.appearanceError)
@@ -431,6 +502,97 @@ export function SettingsPage() {
     setRestoreCycle((cycle) => cycle + 1)
     restoreCurrentCategory()
   }
+
+  const transferConfiguration = async (operation: 'export' | 'import') => {
+    setConfigurationOperation(operation)
+    setConfigurationIssue(null)
+    try {
+      if (operation === 'export') {
+        let input = await requestBackupOptions({ operation })
+        if (!input) return
+        await flushPatch()
+        let result = await exportConfiguration(input.password, input.includeLocalMedia)
+        while (result.status === 'passwordRequired') {
+          input = await requestBackupOptions({ operation, issue: copy.configurationPasswordRequired, includeLocalMedia: input.includeLocalMedia })
+          if (!input) return
+          result = await exportConfiguration(input.password, input.includeLocalMedia)
+        }
+        if (result.status === 'exported') {
+          toast('success', copy.configurationExported, { persist: false })
+        } else if (result.status === 'unavailableCredentials') {
+          setConfigurationIssue({ message: copy.configurationUnavailableCredentials, items: result.sources })
+        } else if (result.status === 'unavailableFiles') {
+          setConfigurationIssue({ message: copy.configurationUnavailableFiles, items: result.files })
+        }
+        return
+      }
+      await flushPatch()
+      let result = await importConfiguration()
+      let password: string | undefined
+      let issue: string | undefined
+      while (result.status === 'password' || result.status === 'confirmation') {
+        if (result.status === 'password') {
+          const input = await requestBackupOptions({ operation, issue })
+          if (!input) {
+            await importConfiguration(null)
+            return
+          }
+          password = input.password
+          result = await importConfiguration(password)
+          issue = copy.configurationPasswordError
+          continue
+        }
+        const confirmation = result
+        const choice = await requestBackupDialog<ConfigurationImportChoice>((close) => ({ kind: 'confirmation', details: confirmation, close }))
+        if (!choice) {
+          await importConfiguration(null)
+          return
+        }
+        result = await importConfiguration(password, choice)
+      }
+      if (result.status === 'restartPending') {
+        setConfigurationOperation('restart')
+      } else if (result.status === 'imported') {
+        setGeneral(generalFrom(result.settings))
+        setProxy(proxyFrom(result.settings))
+        setAppearance(appearanceFrom(result.settings))
+        setShowProxyPassword(false)
+        const importedCopy = SETTINGS_COPY[result.settings.language]
+        toast(result.legacy ? 'info' : 'success', result.legacy ? importedCopy.configurationLegacyImported : importedCopy.configurationImported)
+        if (result.missingAuthentication.length) {
+          setConfigurationIssue({ message: importedCopy.configurationMissingAuthentication, items: result.missingAuthentication })
+        }
+      } else if (result.status !== 'cancelled') {
+        toast('error', copy.configurationInvalid)
+      }
+    } catch {
+      toast('error', operation === 'export' ? copy.configurationExportError : copy.configurationImportError)
+    } finally {
+      setConfigurationOperation((current) => current === 'restart' ? current : null)
+    }
+  }
+
+  function requestBackupDialog<T>(create: (close: (value: T | null) => void) => BackupDialogState): Promise<T | null> {
+    return new Promise((resolve) => {
+      cancelBackupDialog.current = () => resolve(null)
+      setBackupDialog(create((value) => {
+        cancelBackupDialog.current = null
+        setBackupDialog(null)
+        resolve(value)
+      }))
+    })
+  }
+
+  const requestBackupOptions = (request: BackupDialogRequest) => requestBackupDialog<BackupDialogValue>((close) => ({ kind: 'options', request, close }))
+
+  useEffect(() => () => {
+    cancelBackupDialog.current?.()
+    cancelBackupDialog.current = null
+  }, [])
+
+  const configurationStatus = configurationOperation === 'export' ? copy.configurationExporting
+    : configurationOperation === 'import' ? copy.configurationImporting
+    : configurationOperation === 'restart' ? copy.configurationRestarting : null
 
   const panel = CATEGORIES.find((item) => item.key === category)!
   const panelTitle = copy.categories[category]
@@ -497,7 +659,23 @@ export function SettingsPage() {
               exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -3, transition: { duration: 0.09 } }}
               transition={reduceMotion ? { duration: 0 } : TAB_CONTENT_TRANSITION}
             >
-              {category === 'general' && <GeneralPanel value={general} onChange={updateGeneral} copy={copy} />}
+              {category === 'general' && (
+                <GeneralPanel value={general} onChange={updateGeneral} copy={copy}>
+                  <SettingRow label={copy.configurationBackup} description={copy.configurationBackupDescription}>
+                    <div className="settings-backup-controls">
+                      <div className="settings-configuration-actions">
+                        <button type="button" className="settings-button" disabled={configurationOperation !== null} onClick={() => void transferConfiguration('export')}>{copy.exportConfiguration}</button>
+                        <button type="button" className="settings-button" disabled={configurationOperation !== null} onClick={() => void transferConfiguration('import')}>{copy.importConfiguration}</button>
+                      </div>
+                      {configurationStatus && <p role="status">{configurationStatus}</p>}
+                      {configurationIssue && <details open>
+                        <summary>{configurationIssue.message}</summary>
+                        <ul>{[...new Set(configurationIssue.items)].map((item) => <li key={item}>{item}</li>)}</ul>
+                      </details>}
+                    </div>
+                  </SettingRow>
+                </GeneralPanel>
+              )}
               {category === 'proxy' && (
                 <ProxyPanel
                   value={proxy}
@@ -541,11 +719,78 @@ export function SettingsPage() {
           </AnimatePresence>
         </section>
       </div>
+      {backupDialog?.kind === 'options' && <BackupOptionsDialog request={backupDialog.request} copy={copy} cancelLabel={t('cancel')} onClose={backupDialog.close} />}
+      {backupDialog?.kind === 'confirmation' && <BackupConfirmationDialog details={backupDialog.details} copy={copy} cancelLabel={t('cancel')} onClose={backupDialog.close} />}
     </main>
   )
 }
 
-function GeneralPanel({ value, onChange, copy }: { value: GeneralDraft; onChange: DraftUpdater<GeneralDraft>; copy: SettingsCopy }) {
+function BackupOptionsDialog({ request, copy, cancelLabel, onClose }: {
+  request: BackupDialogRequest; copy: SettingsCopy; cancelLabel: string; onClose: (value: BackupDialogValue | null) => void
+}) {
+  const [password, setPassword] = useState('')
+  const [includeLocalMedia, setIncludeLocalMedia] = useState(request.includeLocalMedia ?? true)
+  const exporting = request.operation === 'export'
+  const passwordRequired = !exporting || !!request.issue
+  const title = exporting ? copy.exportConfiguration : copy.importConfiguration
+  return <BackupDialog title={title} onCancel={() => onClose(null)}>
+    <form onSubmit={(event) => { event.preventDefault(); onClose({ password, includeLocalMedia }) }}>
+      <p className="dialog-message">{exporting ? copy.configurationExportPasswordDescription : copy.configurationImportPasswordDescription}</p>
+      {request.issue && <p className="settings-backup-dialog-error" role="alert">{request.issue}</p>}
+      <label className="settings-backup-dialog-password">
+        {passwordRequired ? copy.configurationPassword : copy.configurationPasswordOptional}
+        <input data-backup-autofocus className="input" type="password" autoComplete={exporting ? 'new-password' : 'current-password'}
+          required={passwordRequired} value={password} onChange={(event) => setPassword(event.target.value)} />
+      </label>
+      {exporting && <label className="settings-backup-dialog-option">
+        <input type="checkbox" checked={includeLocalMedia} onChange={(event) => setIncludeLocalMedia(event.target.checked)} />
+        <span>{copy.configurationIncludeLocalMedia}<small>{copy.configurationIncludeLocalMediaDescription}</small></span>
+      </label>}
+      <div className="dialog-actions">
+        <button type="button" className="btn" onClick={() => onClose(null)}>{cancelLabel}</button>
+        <button type="submit" className="btn btn-primary">{title}</button>
+      </div>
+    </form>
+  </BackupDialog>
+}
+
+function BackupConfirmationDialog({ details, copy, cancelLabel, onClose }: {
+  details: ConfigurationImportConfirmation; copy: SettingsCopy; cancelLabel: string; onClose: (choice: ConfigurationImportChoice | null) => void
+}) {
+  const canRedownload = details.redownloadCount > 0
+  const restoreLabel = canRedownload ? copy.configurationRestoreLater : details.legacy ? copy.configurationRestoreSettings : copy.configurationRestoreRestart
+  return <BackupDialog title={copy.configurationConfirmTitle} onCancel={() => onClose(null)}>
+    <div className="dialog-message settings-backup-confirmation-copy">
+      <p>{details.legacy ? copy.configurationConfirmLegacy : copy.configurationConfirmRestore}</p>
+      {canRedownload && <p>{copy.configurationConfirmDownloads(details.redownloadCount)}</p>}
+      {details.localMediaRecordsOnly && <p>{copy.configurationConfirmLocalPaths}</p>}
+    </div>
+    <div className="dialog-actions">
+      <button type="button" className="btn" data-backup-autofocus={canRedownload ? undefined : ''} onClick={() => onClose(null)}>{cancelLabel}</button>
+      {canRedownload && <button type="button" className="btn" onClick={() => onClose('redownload')}>{copy.configurationRestoreRedownload}</button>}
+      <button type="button" className="btn btn-primary" data-backup-autofocus={canRedownload ? '' : undefined} onClick={() => onClose('restore')}>{restoreLabel}</button>
+    </div>
+  </BackupDialog>
+}
+
+function BackupDialog({ title, onCancel, children }: { title: string; onCancel: () => void; children: React.ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const element = dialog.current
+    if (!element) return
+    element.showModal()
+    element.querySelector<HTMLElement>('[data-backup-autofocus]')?.focus()
+    return () => element.close()
+  }, [])
+
+  return <dialog ref={dialog} className="dialog settings-backup-dialog" aria-label={title}
+    onCancel={(event) => { event.preventDefault(); onCancel() }}>
+    <div className="dialog-title">{title}</div>
+    {children}
+  </dialog>
+}
+
+function GeneralPanel({ value, onChange, copy, children }: { value: GeneralDraft; onChange: DraftUpdater<GeneralDraft>; copy: SettingsCopy; children: React.ReactNode }) {
   return (
     <div className="settings-rows settings-general-rows">
       <SettingRow label={copy.language}>
@@ -576,6 +821,7 @@ function GeneralPanel({ value, onChange, copy }: { value: GeneralDraft; onChange
       <SettingRow label={copy.performanceHud} description={copy.performanceHudDescription}>
         <SettingsSwitch checked={value.performanceHudEnabled} label={copy.performanceHud} onChange={(checked) => onChange((draft) => ({ ...draft, performanceHudEnabled: checked }))} />
       </SettingRow>
+      {children}
     </div>
   )
 }
@@ -780,10 +1026,6 @@ function AppearancePanel({ value, onChange, onSelectTheme, copy }: {
           <div className="settings-toggle-card">
             <span>{copy.reduceMotion}</span>
             <SettingsSwitch checked={value.reducedMotion} label={copy.reduceMotion} onChange={(checked) => onChange((draft) => ({ ...draft, reducedMotion: checked }))} />
-          </div>
-          <div className="settings-toggle-card">
-            <span>{copy.enhancedAntialiasing} <SettingsHelp label={copy.enhancedAntialiasing} description={copy.enhancedAntialiasingDescription} /></span>
-            <SettingsSwitch checked={value.enhancedAntialiasing} label={copy.enhancedAntialiasing} onChange={(checked) => onChange((draft) => ({ ...draft, enhancedAntialiasing: checked }))} />
           </div>
         </div>
       </SettingsGroup>

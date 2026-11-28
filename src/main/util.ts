@@ -2,7 +2,7 @@ import { deflateSync } from 'zlib'
 import path from 'path'
 import crypto from 'crypto'
 import fs from 'fs'
-import { app } from 'electron'
+import { getApplicationRoot } from './system/dataPaths'
 
 let seq = 0
 export function nextId(): number {
@@ -260,10 +260,16 @@ export interface AppIconOption {
   dataUrl: string
 }
 
+let profileIconDirectory: string | null = null
+
+export function setProfileIconDirectory(directory: string | null): void {
+  profileIconDirectory = directory
+}
+
 function appIconDirectories(): string[] {
-  const external = path.join(app.isPackaged ? path.dirname(process.execPath) : app.getAppPath(), 'icon')
+  const external = path.join(getApplicationRoot(), 'icon')
   return [
-    external,
+    ...(profileIconDirectory ? [profileIconDirectory, external] : [external]),
     path.join(__dirname, '..', 'src', 'renderer', 'assets', 'icon'),
     path.join(__dirname, '..', 'dist', 'renderer', 'assets', 'icon'),
     path.join(__dirname, '..', 'dist', 'renderer')

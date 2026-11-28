@@ -3,7 +3,7 @@ import { useRuntime } from '../core/runtime'
 import { EmptyState } from '../shared/ui'
 import { Icon } from '../core/icons'
 import type { DownloadTask } from '../../shared/types'
-import { formatBytes, formatBps } from '../../shared/types'
+import { DOWNLOAD_FILE_NOT_IN_BACKUP, formatBytes, formatBps } from '../../shared/types'
 import { FloatingMenu } from '../shared/floatingMenu'
 import { createPortal } from 'react-dom'
 import { glassOverlayRoot, LiquidGlass } from '../shared/liquidGlass'
@@ -115,6 +115,8 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
       ) : (
         tasks.map((task) => {
           const st = STATUS_LABEL[task.status]
+          const needsDownload = task.error === DOWNLOAD_FILE_NOT_IN_BACKUP
+          const resumeLabel = t(needsDownload ? 'redownload' : 'resumeDownload')
           const pct = task.bytesTotal > 0 ? Math.min(100, (task.bytesDone / task.bytesTotal) * 100) : 0
           return (
             <div
@@ -146,7 +148,7 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
                   {task.status === 'running' && ` / ${formatBps(task.speedBps)}`}
                   {` / ${task.threadCount} ${t('threads')}`}
                   {task.speedLimitMbps > 0 && ` / ${t('limitedTo')} ${task.speedLimitMbps} MB/s`}
-                  {task.error && ` / ${task.error}`}
+                  {task.error && ` / ${needsDownload ? t('downloadFileNotInBackup') : task.error}`}
                 </div>
               </div>
               <span className={`badge ${st.kind}`}>
@@ -169,7 +171,7 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
                   </button>
                 )}
                 {task.status === 'paused' && (
-                  <button className="btn-icon" data-tooltip={t('resumeDownload')} aria-label={t('resumeDownload')} onClick={() => void resumeDownload(task.id)}>
+                  <button className="btn-icon" data-tooltip={resumeLabel} aria-label={resumeLabel} onClick={() => void resumeDownload(task.id)}>
                     <Icon name="play" size={16} />
                   </button>
                 )}

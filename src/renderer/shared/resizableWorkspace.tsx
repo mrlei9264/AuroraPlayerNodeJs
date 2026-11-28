@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { INTERFACE_PREFERENCE_KEYS } from '../../shared/configuration'
 
 const MIN_WIDTH = 160
 const DEFAULT_WIDTH = 206
 const MAX_WIDTH = 440
-const STORAGE_KEY = 'aurora.network.sidebar-width.v1'
+const STORAGE_KEY = INTERFACE_PREFERENCE_KEYS.networkSidebarWidth
 
 function readWidth() {
   try {

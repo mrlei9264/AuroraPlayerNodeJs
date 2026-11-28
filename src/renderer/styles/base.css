@@ -38,15 +38,6 @@ body {
   background: var(--bg0);
 }
 
-.enhanced-antialiasing,
-.enhanced-antialiasing :where(button, input, select, textarea) {
-  text-rendering: geometricPrecision;
-}
-
-.enhanced-antialiasing svg {
-  shape-rendering: geometricPrecision;
-}
-
 button {
   font-family: inherit;
   font-size: inherit;

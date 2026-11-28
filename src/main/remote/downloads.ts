@@ -4,14 +4,17 @@ import { Readable } from 'stream'
 import { ipcMain, shell } from 'electron'
 import { I, E } from '../../shared/channels'
 import type { DownloadOptions, DownloadSegment, DownloadTask } from '../../shared/types'
+import { DOWNLOAD_FILE_NOT_IN_BACKUP } from '../../shared/types'
 import { nextId, safeBaseName } from '../util'
 import { RemoteSourceManager } from './manager'
 import { Logger } from '../system/diagnostics'
 import type { Db } from '../library/db'
+import { availableFile } from '../library/portableData'
 
 type ActivePart = { stream: Readable; writer: fs.WriteStream; segment: DownloadSegment; initialDone: number }
 class RangeUnsupportedError extends Error {}
 const MIN_SEGMENT_BYTES = 8 * 1024 * 1024
+const MISSING_DOWNLOAD = 'Downloaded file is missing'
 
 export class DownloadManager {
   completedFile(sourceId: number | null, remotePath: string | null): string | null {
@@ -31,13 +34,15 @@ export class DownloadManager {
   private throttleSlots = new Map<number, number>()
   private lastPersistAt = 0
   private options: DownloadOptions = { threadCount: 4, speedLimitMbps: 0 }
+  private pendingOptions = Promise.resolve()
 
   constructor(
     private manager: RemoteSourceManager,
     private logger: Logger,
     private broadcast: (channel: string, payload: unknown) => void,
     private downloadDir: string,
-    private db: Db
+    private db: Db,
+    private onFileAvailable: (localPath: string) => void = () => undefined
   ) {}
 
   init(): void {
@@ -45,7 +50,7 @@ export class DownloadManager {
     this.tasks = this.loadTasks()
     this.persistTasks()
     ipcMain.handle(I.downloadsList, () => this.tasks)
-    ipcMain.handle(I.downloadOptionsGet, () => this.options)
+    ipcMain.handle(I.downloadOptionsGet, () => this.getOptions())
     ipcMain.handle(I.downloadOptionsSet, (_e, input: Partial<DownloadOptions>) => this.setOptions(input))
     ipcMain.handle(I.downloadStart, async (_e, sourceId: number, remotePath: string, relativePath?: string) => this.start(sourceId, remotePath, relativePath))
     ipcMain.handle(I.downloadCancel, async (_e, id: number) => this.cancel(id))
@@ -64,18 +69,56 @@ export class DownloadManager {
     return { threadCount: clampThreads(Number(row?.thread_count ?? 4)), speedLimitMbps: clampSpeed(Number(row?.speed_limit_mbps ?? 0)) }
   }
 
-  private async setOptions(input: Partial<DownloadOptions>): Promise<DownloadOptions> {
-    const previousThreads = this.options.threadCount
-    this.options = {
+  getOptions(): DownloadOptions {
+    return { ...this.options }
+  }
+
+  flush(): void {
+    this.persistTasks()
+  }
+
+  queueRestoredDownloads(ids: number[]): void {
+    const byId = new Map(this.tasks.map((task) => [task.id, task]))
+    const tasks = ids.flatMap((id) => {
+      const task = byId.get(id)
+      if (!task || task.status !== 'paused' || task.error !== DOWNLOAD_FILE_NOT_IN_BACKUP || !this.manager.getSource(task.sourceId)) return []
+      if (this.reuseLocalFile(task)) return []
+      task.status = 'queued'
+      return [task]
+    })
+    if (!tasks.length) return
+    this.emit()
+    void this.runRestoredDownloads(tasks).catch((error) => this.logger.error('download', 'cannot process restored downloads', error as Error))
+  }
+
+  private async runRestoredDownloads(tasks: DownloadTask[]): Promise<void> {
+    for (const task of tasks) {
+      while (task.status === 'queued' && !this.running.has(task.id) && this.tasks.includes(task)) {
+        await this.runTask(task, false)
+      }
+    }
+  }
+
+  setOptions(input: Partial<DownloadOptions>): Promise<DownloadOptions> {
+    const updated = this.pendingOptions.then(() => this.updateOptions(input))
+    this.pendingOptions = updated.then(() => undefined, () => undefined)
+    return updated
+  }
+
+  private async updateOptions(input: Partial<DownloadOptions>): Promise<DownloadOptions> {
+    const options = {
       threadCount: clampThreads(Number(input.threadCount ?? this.options.threadCount)),
       speedLimitMbps: clampSpeed(Number(input.speedLimitMbps ?? this.options.speedLimitMbps))
     }
+    const threadCountChanged = this.options.threadCount !== options.threadCount
+    if (!threadCountChanged && this.options.speedLimitMbps === options.speedLimitMbps) return this.getOptions()
     this.db.prepare(`INSERT INTO download_settings (id, thread_count, speed_limit_mbps) VALUES (1, ?, ?)
       ON CONFLICT(id) DO UPDATE SET thread_count = excluded.thread_count, speed_limit_mbps = excluded.speed_limit_mbps`)
-      .run(this.options.threadCount, this.options.speedLimitMbps)
+      .run(options.threadCount, options.speedLimitMbps)
+    this.options = options
+    this.broadcast(E.downloadOptionsChanged, options)
     this.throttleSlots.clear()
 
-    const threadCountChanged = previousThreads !== this.options.threadCount
     const restartIds: number[] = []
     for (const task of this.tasks) {
       if (task.status === 'completed' || task.status === 'cancelled') continue
@@ -129,18 +172,24 @@ export class DownloadManager {
       const status = String(row.status) as DownloadTask['status']
       let restoredStatus = status === 'running' || status === 'queued' ? 'paused' : status
       let error = row.error == null ? null : String(row.error)
-      if (restoredStatus === 'completed' && !fs.existsSync(localPath)) {
+      const totalBytes = Number(row.bytes_total ?? 0)
+      const fileAvailable = availableFile(localPath, totalBytes)
+      if (restoredStatus === 'completed' && !fileAvailable) {
         restoredStatus = 'error'
-        error = 'Downloaded file is missing'
+        error = MISSING_DOWNLOAD
+      } else if (restoredStatus === 'error' && error === MISSING_DOWNLOAD && fileAvailable) {
+        restoredStatus = 'completed'
+        error = null
       }
       const segments = parseSegments(row.segments_json)
       const persistedBytes = Number(row.bytes_done ?? 0)
       const legacyPartPath = localPath + '.part'
-      const legacyBytes = segments.length === 0 && fs.existsSync(legacyPartPath) ? fs.statSync(legacyPartPath).size : persistedBytes
+      const partBytes = fileSize(legacyPartPath)
+      const legacyBytes = segments.length === 0 && partBytes > 0 && partBytes < totalBytes ? partBytes : persistedBytes
       return {
         id: Number(row.id), sourceId: Number(row.source_id), sourceName: String(row.source_name ?? ''),
         remotePath: String(row.remote_path ?? ''), fileName: String(row.file_name ?? ''), localPath,
-        bytesTotal: Number(row.bytes_total ?? 0), bytesDone: segments.length > 0 ? sumSegmentBytes(segments) : legacyBytes,
+        bytesTotal: totalBytes, bytesDone: segments.length > 0 ? sumSegmentBytes(segments) : legacyBytes,
         speedBps: 0, status: restoredStatus, error, createdAt: Number(row.created_at ?? 0),
         threadCount: clampThreads(Number(row.thread_count ?? 4)), speedLimitMbps: clampSpeed(Number(row.speed_limit_mbps ?? 0)), segments
       }
@@ -181,7 +230,7 @@ export class DownloadManager {
     return task
   }
 
-  private async runTask(task: DownloadTask): Promise<void> {
+  private async runTask(task: DownloadTask, retryQueued = true): Promise<void> {
     if (this.running.has(task.id)) return
     this.running.add(task.id)
     task.status = 'running'
@@ -191,6 +240,11 @@ export class DownloadManager {
     this.emit()
     const tmpPath = task.localPath + '.part'
     try {
+      if (fileSize(tmpPath) === 0) {
+        task.bytesDone = 0
+        task.segments = []
+      }
+      fs.mkdirSync(path.dirname(task.localPath), { recursive: true })
       const stat = await this.manager.stat(task.sourceId, task.remotePath)
       if (task.status !== 'running') return
       task.bytesTotal = stat?.size ?? 0
@@ -220,6 +274,7 @@ export class DownloadManager {
       task.status = 'completed'
       task.speedBps = 0
       task.bytesDone = task.bytesTotal
+      this.publishAvailableFile(task.localPath)
     } catch (error) {
       await this.stopActive(task.id)
       if (error instanceof RangeUnsupportedError && task.threadCount > 1 && !this.taskWasStopped(task)) {
@@ -239,7 +294,7 @@ export class DownloadManager {
       this.throttleSlots.delete(task.id)
       this.running.delete(task.id)
       this.emit()
-      if (task.status === 'queued' && this.tasks.includes(task)) void this.runTask(task)
+      if (retryQueued && task.status === 'queued' && this.tasks.includes(task)) void this.runTask(task)
     }
   }
 
@@ -343,6 +398,7 @@ export class DownloadManager {
   resume(id: number): void {
     const task = this.tasks.find((item) => item.id === id)
     if (!task || task.status !== 'paused') return
+    if (task.error === DOWNLOAD_FILE_NOT_IN_BACKUP && this.reuseLocalFile(task)) return
     task.status = 'queued'; this.emit(); void this.runTask(task)
   }
 
@@ -371,8 +427,31 @@ export class DownloadManager {
   retry(id: number): void {
     const task = this.tasks.find((item) => item.id === id)
     if (!task || (task.status !== 'cancelled' && task.status !== 'error')) return
+    if (task.error === MISSING_DOWNLOAD && this.reuseLocalFile(task)) return
     task.status = 'queued'; task.error = null; this.emit(); void this.runTask(task)
   }
+
+  private reuseLocalFile(task: DownloadTask): boolean {
+    if (task.bytesTotal <= 0 || !availableFile(task.localPath, task.bytesTotal)) return false
+    task.status = 'completed'
+    task.error = null
+    task.bytesDone = task.bytesTotal
+    this.emit()
+    this.publishAvailableFile(task.localPath)
+    return true
+  }
+
+  private publishAvailableFile(localPath: string): void {
+    try { this.onFileAvailable(localPath) }
+    catch (error) { this.logger.warn('download', 'cannot update media library after download', error as Error) }
+  }
+}
+
+function fileSize(file: string): number {
+  try {
+    const stat = fs.statSync(file, { throwIfNoEntry: false })
+    return stat?.isFile() ? stat.size : 0
+  } catch { return 0 }
 }
 
 function clampThreads(value: number): number { return [1, 2, 4, 8].includes(Math.round(value)) ? Math.round(value) : 4 }

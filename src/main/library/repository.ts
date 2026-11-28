@@ -357,7 +357,19 @@ export class LibraryRepository {
   }
 
   addManagedFolder(p: string): void {
-    this.db.prepare('INSERT OR IGNORE INTO managed_folders (path, last_scanned) VALUES (?, 0)').run(p)
+    this.addManagedFolders([p])
+  }
+
+  addManagedFolders(paths: string[]): void {
+    const insert = this.db.prepare('INSERT OR IGNORE INTO managed_folders (path, last_scanned) VALUES (?, 0)')
+    this.db.exec('BEGIN')
+    try {
+      for (const folder of paths) insert.run(folder)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   removeManagedFolder(p: string): void {

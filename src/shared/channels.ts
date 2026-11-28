@@ -1,6 +1,10 @@
 export const I = {
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',
+  configurationExport: 'configuration:export',
+  configurationImport: 'configuration:import',
+  configurationPreferencesGet: 'configuration:preferences:get',
+  configurationPreferencesApplied: 'configuration:preferences:applied',
   fontsList: 'fonts:list',
   appIconsList: 'appIcons:list',
   appGetInfo: 'app:getInfo',
@@ -112,6 +116,7 @@ export const E = {
   probeFrameCanceled: 'ev:probeFrameCanceled',
   mediaVideoPreviewsProgress: 'ev:videoPreviewsProgress',
   downloadsChanged: 'ev:downloads',
+  downloadOptionsChanged: 'ev:downloadOptions',
   notify: 'ev:notify',
   hudStats: 'ev:hudStats',
   updateStatus: 'ev:updateStatus',

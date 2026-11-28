@@ -14,7 +14,7 @@ export class NotificationHistoryStore {
   }
 
   init(): void {
-    ipcMain.handle(I.notificationsList, () => [...this.records].reverse())
+    ipcMain.handle(I.notificationsList, () => this.snapshot())
     ipcMain.handle(I.notificationsAppend, (_event, input: NotificationRecord) => this.append(input))
     ipcMain.handle(I.notificationsRemove, (_event, id: string) => {
       this.records = this.records.filter((record) => record.id !== String(id))
@@ -25,6 +25,10 @@ export class NotificationHistoryStore {
       this.records = []
       this.write()
     })
+  }
+
+  snapshot(): NotificationRecord[] {
+    return [...this.records].reverse()
   }
 
   private append(input: NotificationRecord): NotificationRecord {
@@ -56,12 +60,12 @@ export class NotificationHistoryStore {
   }
 }
 
-function isNotificationRecord(value: unknown): value is NotificationRecord {
+export function isNotificationRecord(value: unknown): value is NotificationRecord {
   if (!value || typeof value !== 'object') return false
   const record = value as Partial<NotificationRecord>
   return typeof record.id === 'string'
     && (record.kind === 'info' || record.kind === 'success' || record.kind === 'error')
     && (record.title == null || typeof record.title === 'string')
     && typeof record.message === 'string'
-    && typeof record.createdAt === 'number'
+    && Number.isFinite(record.createdAt)
 }

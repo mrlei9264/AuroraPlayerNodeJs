@@ -40,6 +40,7 @@ export class CredentialStore {
     if (persistent) {
       try {
         await this.writeSecure(key, password)
+        this.memory.delete(key)
       } catch {
         this.persistFallback(key, password)
         this.memory.set(key, password)
@@ -50,7 +51,12 @@ export class CredentialStore {
   }
 
   async read(key: string, persistent: boolean): Promise<string | null> {
-    if (!persistent) return this.memory.get(key) ?? null
+    const session = this.memory.get(key)
+    if (session !== undefined || !persistent) return session ?? null
+    return this.readPersistent(key)
+  }
+
+  async readPersistent(key: string): Promise<string | null> {
     try {
       const v = await this.readSecure(key)
       if (v !== null) return v
@@ -63,7 +69,7 @@ export class CredentialStore {
     } catch {
       void 0
     }
-    return this.memory.get(key) ?? null
+    return null
   }
 
   async remove(key: string): Promise<void> {
@@ -78,9 +84,9 @@ export class CredentialStore {
   private async writeSecure(key: string, password: string): Promise<void> {
     if (process.platform === 'win32') {
       const ps = await this.psInvoke(
-        `$s = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($args[1])); ` +
+        `$s = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($credentialArgs.second)); ` +
           `Add-Type -AssemblyName System.Security; ` +
-          `$e = [System.Security.Cryptography.ProtectedData]::Protect([System.Text.Encoding]::UTF8.GetBytes($args[0] + '|' + $s), $null, 'CurrentUser'); ` +
+          `$e = [System.Security.Cryptography.ProtectedData]::Protect([System.Text.Encoding]::UTF8.GetBytes($credentialArgs.first + '|' + $s), $null, 'CurrentUser'); ` +
           `[Convert]::ToBase64String($e)`,
         [key, password]
       )
@@ -99,7 +105,7 @@ export class CredentialStore {
       if (!b64) return null
       const ps = await this.psInvoke(
         `Add-Type -AssemblyName System.Security; ` +
-          `$d = [Convert]::FromBase64String($args[0]); ` +
+          `$d = [Convert]::FromBase64String($credentialArgs.first); ` +
           `$p = [System.Security.Cryptography.ProtectedData]::Unprotect($d, $null, 'CurrentUser'); ` +
           `[System.Text.Encoding]::UTF8.GetString($p)`,
         [b64]
@@ -118,13 +124,16 @@ export class CredentialStore {
     else this.removeFallback(key)
   }
 
-  private async psInvoke(script: string, args: string[]): Promise<string | null> {
+  private async psInvoke(script: string, [first, second]: string[]): Promise<string | null> {
     return new Promise((resolve) => {
-      const ps = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', script, ...args], { windowsHide: true })
+      const readArguments = '$credentialArgs = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json; '
+      const ps = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', readArguments + script], { windowsHide: true })
       let out = ''
       ps.stdout.on('data', (d) => (out += String(d)))
+      ps.stdin.on('error', () => resolve(null))
       ps.on('error', () => resolve(null))
       ps.on('close', (code) => resolve(code === 0 ? out.trim() : null))
+      ps.stdin.end(Buffer.from(JSON.stringify({ first, second }), 'utf8').toString('base64'))
     })
   }
 

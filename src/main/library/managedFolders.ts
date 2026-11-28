@@ -24,7 +24,7 @@ export class ManagedFolderController {
     private broadcast: (channel: string, payload: unknown) => void
   ) {}
 
-  init(): void {
+  init(scanOnStartup = true): void {
     ipcMain.handle(I.foldersList, () => this.list())
     ipcMain.handle(I.folderAdd, async (e) => {
       const win = require('electron').BrowserWindow.fromWebContents(e.sender)
@@ -41,7 +41,7 @@ export class ManagedFolderController {
     })
     ipcMain.handle(I.folderScan, (_e, folderPath: string) => this.scanFolder(folderPath))
     ipcMain.handle(I.folderScanAll, () => this.scanAll())
-    setImmediate(() => void this.scanAll())
+    if (scanOnStartup) setImmediate(() => void this.scanAll())
   }
 
   private async scanAll(): Promise<void> {
@@ -52,6 +52,12 @@ export class ManagedFolderController {
     return this.repo
       .loadManagedFolders()
       .map((f) => ({ path: f.path, lastScanned: f.lastScanned, scanning: this.scanning.has(f.path), found: 0 }))
+  }
+
+  importPaths(paths: string[]): void {
+    if (!paths.length) return
+    this.repo.addManagedFolders(paths)
+    this.emitChanged()
   }
 
   private emitChanged(): void {

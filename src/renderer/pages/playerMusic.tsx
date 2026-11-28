@@ -222,7 +222,6 @@ export function MusicPlayerPage() {
             colors={titleColors}
             fontFamily={titleFontFamily}
             reducedMotion={settings.reducedMotion}
-            enhancedAntialiasing={settings.enhancedAntialiasing}
             snapToProgress={session.paused || session.seeking}
           />
           <div className="audio-artist">{artist}</div>
@@ -308,13 +307,12 @@ export function MusicPlayerPage() {
   )
 }
 
-function ProgressiveTitleOutline({ title, progress, colors, fontFamily, reducedMotion, enhancedAntialiasing, snapToProgress }: {
+function ProgressiveTitleOutline({ title, progress, colors, fontFamily, reducedMotion, snapToProgress }: {
   title: string
   progress: number
   colors: TitleCanvasColors
   fontFamily: string
   reducedMotion: boolean
-  enhancedAntialiasing: boolean
   snapToProgress: boolean
 }) {
   const normalizedProgress = Math.min(1, Math.max(0, progress / 100))
@@ -361,7 +359,6 @@ function ProgressiveTitleOutline({ title, progress, colors, fontFamily, reducedM
           colors={colors}
           outlineFont={outlineFont}
           reducedMotion={reducedMotion}
-          enhancedAntialiasing={enhancedAntialiasing}
           snapToProgress={snapToProgress}
         />
       )}
@@ -420,7 +417,7 @@ interface TitleGlyphMotionSnapshot {
   animating: boolean
 }
 
-function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlineFont, reducedMotion, enhancedAntialiasing, snapToProgress }: {
+function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlineFont, reducedMotion, snapToProgress }: {
   title: string
   glyphs: TitleGlyph[]
   outlines: Record<number, GlyphContour[]>
@@ -428,7 +425,6 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
   colors: TitleCanvasColors
   outlineFont: string
   reducedMotion: boolean
-  enhancedAntialiasing: boolean
   snapToProgress: boolean
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -454,7 +450,7 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
     const draw = (value: number, now: number, snapLayout = false) => {
       const bounded = Math.min(1, Math.max(0, value))
       displayedProgressRef.current = bounded
-      const metrics = prepareTitleCanvas(canvas, enhancedAntialiasing)
+      const metrics = prepareTitleCanvas(canvas)
       const drawnLength = Math.min(totalOutlineLength, Math.max(0, bounded * totalOutlineLength))
       const motion = resolveTitleGlyphMotion(
         glyphMotionRef,
@@ -500,7 +496,7 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
       cancelAnimationFrame(frame)
       resizeObserver.disconnect()
     }
-  }, [colors, enhancedAntialiasing, glyphSpans, glyphs, outlineFont, preparedContours, progress, reducedMotion, snapToProgress, title])
+  }, [colors, glyphSpans, glyphs, outlineFont, preparedContours, progress, reducedMotion, snapToProgress, title])
 
   return <canvas ref={canvasRef} className="audio-title-canvas" aria-hidden="true" />
 }
@@ -515,11 +511,11 @@ function prepareCanvasContour(contour: GlyphContour, glyphIndex: number): Prepar
   return { points: contour.points, cumulative, length: Math.max(.001, cumulative.at(-1) ?? contour.length), glyphIndex }
 }
 
-function prepareTitleCanvas(canvas: HTMLCanvasElement, enhancedAntialiasing: boolean): TitleCanvasMetrics {
+function prepareTitleCanvas(canvas: HTMLCanvasElement): TitleCanvasMetrics {
   const cssWidth = Math.max(1, canvas.clientWidth)
   const cssHeight = Math.max(1, canvas.clientHeight)
   const deviceScale = Math.max(1, window.devicePixelRatio || 1)
-  const pixelRatio = Math.min(3, deviceScale * (enhancedAntialiasing ? 1.5 : 1))
+  const pixelRatio = Math.min(3, deviceScale)
   const bitmapWidth = Math.max(1, Math.round(cssWidth * pixelRatio))
   const bitmapHeight = Math.max(1, Math.round(cssHeight * pixelRatio))
   if (canvas.width !== bitmapWidth || canvas.height !== bitmapHeight) {

@@ -6,6 +6,7 @@ import { FilledIcon, Icon, type IconName } from '../core/icons'
 import { coverUrl } from '../core/player'
 import { displayMediaTitle, formatBytes, type MediaItem } from '../../shared/types'
 import { I } from '../../shared/channels'
+import { INTERFACE_PREFERENCE_KEYS } from '../../shared/configuration'
 import { collectSimilarVideos } from './libraryCollections'
 import { AudioArtwork } from './mediaArtwork'
 import { FloatingMenu } from '../shared/floatingMenu'
@@ -26,9 +27,9 @@ type LibrarySortPreference = { sortBy: SortBy; sortDirection: SortDirection }
 type ManualCollection = { id: string; title: string; mediaIds: number[] }
 type LibraryCollectionPreference = { manual: ManualCollection[]; excludedAutoIds: string[] }
 
-const LIBRARY_SORT_STORAGE_KEY = 'aurora.library.sort.v1'
-const LIBRARY_COLLECTION_STORAGE_KEY = 'aurora.library.collections.v1'
-const LIBRARY_VIEW_STORAGE_KEY = 'aurora.library.view.v1'
+const LIBRARY_SORT_STORAGE_KEY = INTERFACE_PREFERENCE_KEYS.librarySort
+const LIBRARY_COLLECTION_STORAGE_KEY = INTERFACE_PREFERENCE_KEYS.libraryCollections
+const LIBRARY_VIEW_STORAGE_KEY = INTERFACE_PREFERENCE_KEYS.libraryView
 const LIBRARY_GRID_CARD_WIDTH = 220
 const LIBRARY_GRID_COLUMN_GAP = 17
 const LIBRARY_GRID_SELECTION_GAP = 17
@@ -255,7 +256,7 @@ function LibraryToolbarMenu({ label, icon, active = false, options }: {
 
 function readBrowsePreference(): { kind: LibraryTab; query: string; source: SourceFilter; grouped: boolean } {
   try {
-    const value = JSON.parse(window.sessionStorage.getItem('aurora.library.browse.v1') || '{}')
+    const value = JSON.parse(window.sessionStorage.getItem(INTERFACE_PREFERENCE_KEYS.libraryBrowse) || '{}')
     const storedKind = ['all', 'video', 'audio', 'favorite'].includes(value.kind) ? value.kind as LibraryTab : 'video'
     return {
       // “All files” remains an internal filter for locating the current item, but is no longer a visible tab.
@@ -281,7 +282,7 @@ function LibraryPageView() {
   const reduceMotion = settings.reducedMotion || systemReducedMotion
   const [initialBrowse] = useState(readBrowsePreference)
   const [initialScroll] = useState(() => {
-    try { return Math.max(0, Number(window.sessionStorage.getItem('aurora.library.scroll.v1')) || 0) } catch { return 0 }
+    try { return Math.max(0, Number(window.sessionStorage.getItem(INTERFACE_PREFERENCE_KEYS.libraryScroll)) || 0) } catch { return 0 }
   })
   const [query, setQuery] = useState(initialBrowse.query)
   const [searchOpen, setSearchOpen] = useState(initialBrowse.query !== '')
@@ -325,7 +326,7 @@ function LibraryPageView() {
   const { sortBy, sortDirection } = sortPreference
 
   useEffect(() => {
-    try { window.sessionStorage.setItem('aurora.library.browse.v1', JSON.stringify({ kind, query, source, grouped })) } catch { /* optional preferences */ }
+    try { window.sessionStorage.setItem(INTERFACE_PREFERENCE_KEYS.libraryBrowse, JSON.stringify({ kind, query, source, grouped })) } catch { /* optional preferences */ }
   }, [kind, query, source, grouped])
 
   useEffect(() => {
@@ -340,7 +341,7 @@ function LibraryPageView() {
     if (!page) return
     let saveTimer = 0
     const persistScroll = () => {
-      try { window.sessionStorage.setItem('aurora.library.scroll.v1', String(page.scrollTop)) } catch { /* optional preferences */ }
+      try { window.sessionStorage.setItem(INTERFACE_PREFERENCE_KEYS.libraryScroll, String(page.scrollTop)) } catch { /* optional preferences */ }
     }
     const saveScroll = () => {
       window.clearTimeout(saveTimer)

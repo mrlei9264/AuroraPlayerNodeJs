@@ -104,12 +104,6 @@ function ShellInner() {
     }
   }, [settings?.reducedMotion, settings?.reduceTransparency])
 
-  const enhancedAntialiasing = settings?.enhancedAntialiasing ?? false
-  useEffect(() => {
-    document.documentElement.classList.toggle('enhanced-antialiasing', enhancedAntialiasing)
-    return () => { document.documentElement.classList.remove('enhanced-antialiasing') }
-  }, [enhancedAntialiasing])
-
   const isPlayer = nav.section === 'player'
   const { sceneRef, contentRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
   const isHome = nav.section === 'home'

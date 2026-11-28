@@ -1,17 +1,28 @@
 import { ipcMain } from 'electron'
 import fs from 'fs'
-import path from 'path'
 import { I, E } from '../../shared/channels'
 import type { RemoteSource, RemoteSourceInput, RemoteEntry } from '../../shared/types'
 import { nextId, randomToken } from '../util'
 import { CredentialStore } from './credentials'
 import { createAdapter, isTlsProtocolMismatch, RemoteError, type IRemoteAdapter, type AdapterAccess, type RemoteErrorKind } from './adapters'
 import { Logger } from '../system/diagnostics'
+import { writeFileAtomically } from '../system/atomicFile'
+
+export type SourceConfiguration = Omit<RemoteSource, 'hasPassword'>
+
+function sameConnection(a: SourceConfiguration, b: SourceConfiguration): boolean {
+  return a.protocol === b.protocol && a.host.toLowerCase() === b.host.toLowerCase()
+    && a.port === b.port && a.username === b.username && a.basePath === b.basePath
+    && a.secure === b.secure && (a.tlsMode ?? 'none') === (b.tlsMode ?? 'none')
+    && (a.domain ?? '') === (b.domain ?? '') && (a.authMode ?? 'password') === (b.authMode ?? 'password')
+    && (a.privateKeyPath ?? '') === (b.privateKeyPath ?? '')
+}
 
 export class RemoteSourceManager {
   private sources: RemoteSource[] = []
   private adapters = new Map<number, IRemoteAdapter>()
   private token: string
+  private pendingEdit = Promise.resolve()
 
   constructor(
     private sourcesFile: string,
@@ -28,20 +39,18 @@ export class RemoteSourceManager {
   }
 
   init(): void {
-    ipcMain.handle(I.sourcesList, async () => {
+    ipcMain.handle(I.sourcesList, () => this.edit(async () => {
       await this.refreshCredentialFlags()
       return this.sources
-    })
-    ipcMain.handle(I.sourceSave, async (_e, input: RemoteSourceInput, id?: number | null) => {
-      return this.saveSource(input, id)
-    })
-    ipcMain.handle(I.sourceRemove, async (_e, id: number) => {
+    }))
+    ipcMain.handle(I.sourceSave, (_e, input: RemoteSourceInput, id?: number | null) => this.edit(() => this.saveSource(input, id)))
+    ipcMain.handle(I.sourceRemove, (_e, id: number) => this.edit(async () => {
       this.disposeAdapter(id)
       this.sources = this.sources.filter((s) => s.id !== id)
       await this.credentials.remove(`aurora:source:${id}`)
       this.persist()
       return true
-    })
+    }))
     ipcMain.handle(I.sourceTest, (_e, input: RemoteSourceInput, id?: number | null) => this.testConnection(input, id))
     ipcMain.handle(I.sourceBrowse, (_e, sourceId: number, path: string) => this.browse(sourceId, path))
   }
@@ -54,16 +63,68 @@ export class RemoteSourceManager {
     return this.sources.find((s) => s.id === id)
   }
 
+  importConfiguration(sources: SourceConfiguration[], passwords: ReadonlyMap<number, string>): Promise<Map<number, number>> {
+    return this.edit(async () => {
+      const sourceIds = new Map<number, number>()
+      if (!sources.length) return sourceIds
+      const next = [...this.sources]
+      const assigned = new Set<number>()
+      const reservedIds = new Set(sources.map((source) => source.id))
+      const credentials: { id: number; password: string }[] = []
+      for (const source of sources) {
+        const index = next.findIndex((existing) => !assigned.has(existing.id) && sameConnection(existing, source)
+          && (existing.id === source.id || (!reservedIds.has(existing.id) && existing.createdAt === source.createdAt)))
+        const existing = next[index]
+        let id = existing?.id ?? source.id
+        if (!existing && next.some((item) => item.id === id)) {
+          do { id = nextId() } while (reservedIds.has(id) || next.some((item) => item.id === id))
+        }
+        assigned.add(id)
+        sourceIds.set(source.id, id)
+        const password = passwords.get(source.id)
+        const imported: RemoteSource = { ...source, id, hasPassword: existing?.hasPassword ?? false }
+        if (password) credentials.push({ id, password })
+        if (existing) next[index] = imported
+        else next.push(imported)
+      }
+      this.writeSources(next)
+      this.sources = next
+      let credentialsChanged = false
+      try {
+        for (const { id, password } of credentials) {
+          await this.credentials.write(`aurora:source:${id}`, password, true)
+          const source = this.getSource(id)
+          if (source) source.hasPassword = true
+          credentialsChanged = true
+          this.disposeAdapter(id)
+        }
+      } finally {
+        this.broadcast(E.sourcesChanged, this.sources)
+        if (credentialsChanged) this.writeSources(this.sources)
+      }
+      return sourceIds
+    })
+  }
+
+  private edit<T>(apply: () => Promise<T>): Promise<T> {
+    const operation = this.pendingEdit.then(apply)
+    this.pendingEdit = operation.then(() => undefined, () => undefined)
+    return operation
+  }
+
   private persist(): void {
     const snapshot = this.sources.map((source) => ({ ...source }))
     this.sources = snapshot
     try {
-      fs.mkdirSync(path.dirname(this.sourcesFile), { recursive: true })
-      fs.writeFileSync(this.sourcesFile, JSON.stringify(snapshot, null, 2), 'utf8')
+      this.writeSources(snapshot)
     } catch (error) {
       this.logger.error('remote', 'cannot persist remote sources', error as Error)
     }
     this.broadcast(E.sourcesChanged, snapshot)
+  }
+
+  private writeSources(sources: RemoteSource[]): void {
+    writeFileAtomically(this.sourcesFile, JSON.stringify(sources, null, 2))
   }
 
   private loadSources(): RemoteSource[] {
@@ -83,7 +144,7 @@ export class RemoteSourceManager {
     let changed = false
     for (const source of this.sources) {
       if (!source.hasPassword) continue
-      const password = await this.credentials.read(`aurora:source:${source.id}`, true)
+      const password = await this.credentials.readPersistent(`aurora:source:${source.id}`)
       if (!password) {
         source.hasPassword = false
         changed = true

@@ -18,6 +18,7 @@ import { prepareRemoteBluray } from './playback/remoteBluray'
 import { prepareLocalBlurayImage, prepareRemoteBlurayImage } from './playback/remoteBlurayImage'
 import { SettingsStore } from './system/settings'
 import { AppSettings } from './system/settings'
+import { registerConfigurationIpc, restoreMigrationSessionCredentials } from './system/configuration'
 import { Logger, DiagnosticsController, UpdateChecker } from './system/diagnostics'
 import { PerformanceMonitor, DisplaySyncMonitor } from './system/performance'
 import { TrayController } from './platform/tray'
@@ -29,7 +30,7 @@ import { DownloadManager } from './remote/downloads'
 import { MediaProbeService } from './media/probe'
 import { LyricsService } from './media/lyrics'
 import { PlaybackIpc, makePlannerDeps, setBackgroundsDir } from './ipc'
-import { makeAppIcon } from './util'
+import { makeAppIcon, setProfileIconDirectory } from './util'
 import { LocalMediaServer } from './media/localMediaServer'
 import { AudioSpectrumService } from './media/audioSpectrum'
 import { VideoPreviewService } from './media/videoPreviews'
@@ -180,10 +181,12 @@ async function bootstrap(): Promise<void> {
   app.setAppUserModelId('com.aurora.player')
 
   dataPaths = initializeAppDataPaths()
+  setProfileIconDirectory(path.join(dataPaths.root, 'icons'))
   settingsStore = new SettingsStore(dataPaths.settingsFile)
   logger = new Logger(dataPaths.logs)
   logger.install()
-  new NotificationHistoryStore(dataPaths.notificationsFile).init()
+  const notifications = new NotificationHistoryStore(dataPaths.notificationsFile)
+  notifications.init()
 
   bridge = new ApplicationBridge()
   bridge.install()
@@ -216,6 +219,7 @@ async function bootstrap(): Promise<void> {
   if (!settingsStore.get('resumePlayback')) repo.clearPlaybackProgress()
 
   const credentials = new CredentialStore(dataPaths.credentialsFile)
+  await restoreMigrationSessionCredentials(dataPaths, credentials)
   const legacyProxyPassword = settingsStore.get('proxyPassword')
   const protectedProxyPassword = await credentials.read('aurora:proxy', true)
   if (!protectedProxyPassword && legacyProxyPassword) await credentials.write('aurora:proxy', legacyProxyPassword, true)
@@ -282,7 +286,7 @@ async function bootstrap(): Promise<void> {
   playlistsCtrl = new PlaylistController(repo, logger, broadcast)
   playlistsCtrl.init()
   folders = new ManagedFolderController(repo, logger, broadcast)
-  folders.init()
+  folders.init(!fs.existsSync(dataPaths.migrationPreferencesFile))
 
   planner = new PlaybackLaunchPlanner(
     makePlannerDeps({
@@ -356,8 +360,18 @@ async function bootstrap(): Promise<void> {
   setBackgroundsDir(dataPaths.backgrounds)
   playbackIpc.init()
 
-  downloads = new DownloadManager(remote, logger, broadcast, dataPaths.downloads, db)
+  downloads = new DownloadManager(remote, logger, broadcast, dataPaths.downloads, db, (file) => {
+    const item = repo.findByUrl(file)
+    if (!item || item.protocol !== 'local' || item.sourceAvailable) return
+    repo.updateFields(item.id, { sourceAvailable: true })
+    broadcast(E.libraryChanged, library.snapshot())
+  })
   downloads.init()
+  registerConfigurationIpc({
+    settings: settingsStore, appSettings, credentials, remote, downloads, folders, backgroundsDir: dataPaths.backgrounds,
+    db, notifications, dataPaths,
+    flushPlayback: (window) => playbackIpc?.flushPlaybackBeforeClose(window) ?? Promise.resolve()
+  })
   new VideoPreviewService(repo, remote, logger, path.join(dataPaths.temp, 'video-previews'),
     (item) => downloads.completedFile(item.sourceId, item.remotePath), broadcast).init()
 
@@ -367,6 +381,14 @@ async function bootstrap(): Promise<void> {
   perfMonitor.setEnabled(hudEnabled)
 
   createWindow()
+
+  if (fs.existsSync(dataPaths.migrationDownloadsFile)) {
+    try {
+      const ids: unknown = JSON.parse(fs.readFileSync(dataPaths.migrationDownloadsFile, 'utf8'))
+      if (Array.isArray(ids)) downloads.queueRestoredDownloads(ids.filter((id): id is number => Number.isSafeInteger(id) && id > 0))
+      fs.rmSync(dataPaths.migrationDownloadsFile, { force: true })
+    } catch (error) { logger.warn('download', 'cannot start restored downloads', error as Error) }
+  }
 
   const startup = bridge.startupFiles()
   if (startup.files.length) {
