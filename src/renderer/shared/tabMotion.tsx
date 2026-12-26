@@ -1,53 +1,30 @@
+import { useVisualQuality } from '../core/visualQuality'
 import React, { useLayoutEffect, useRef } from 'react'
 import { motion } from 'motion/react'
-
-export const TAB_CONTENT_TRANSITION = { duration: 0.25, ease: [0.16, 1, 0.3, 1] as const }
-export const tabContentEnter = (direction: number) => ({ opacity: 0, x: direction * 14, scale: 0.994 })
-export const tabContentExit = (direction: number) => ({ opacity: 0, x: direction * -8, scale: 0.997 })
-export const TAB_CONTENT_VISIBLE = { opacity: 1, x: 0, scale: 1 }
 
 export function TabHighlight({ reducedMotion }: { reducedMotion: boolean }) {
   return <motion.span className="tab-active-motion" layoutId="tab-active" aria-hidden="true"
     transition={reducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 390, damping: 34, mass: 0.74 }} />
 }
 
-// Match settings-depth-enter without remounting cards or animating measured rows.
-export function useItemRevealAnimation(key: string, reducedMotion: boolean, ref: React.RefObject<HTMLElement | null>) {
-  const phase = useRef<string | null>(null)
-  const seen = useRef(new Set<string>())
-  const running = useRef(new Map<HTMLElement, Animation>())
+// The stage already animates on mount. Only reveal the leading items when
+// the user changes views. Scrolling and playback ticks must not replay it.
+export function useItemRevealAnimation(key: string, reducedMotion: boolean, ref: React.RefObject<HTMLElement | null>, selector = '[data-item-reveal]') {
+  const previous = useRef(key)
+  const quality = useVisualQuality()
   useLayoutEffect(() => {
+    const changed = previous.current !== key
+    previous.current = key
     const grid = ref.current
-    if (phase.current !== key || reducedMotion) {
-      for (const animation of running.current.values()) animation.cancel()
-      running.current.clear()
-      if (phase.current !== key) seen.current.clear()
-      phase.current = key
-    }
-    if (!grid) return
-    for (const [node, animation] of running.current) {
-      if (!grid.contains(node)) { animation.cancel(); running.current.delete(node) }
-    }
-    let order = 0
-    for (const node of grid.querySelectorAll<HTMLElement>('[data-item-reveal]')) {
-      const entry = node.dataset.itemReveal
-      if (!entry || seen.current.has(entry)) continue
-      seen.current.add(entry)
-      if (reducedMotion) continue
-      const animation = node.animate([
-        { opacity: 0, transform: 'translateY(9px) scale(.992)' },
+    if (!changed || !grid || reducedMotion || quality === 'saver') return
+    const animations: Animation[] = []
+    for (const node of grid.querySelectorAll<HTMLElement>(selector)) {
+      animations.push(node.animate([
+        { opacity: 0.45, transform: 'translateY(5px)' },
         { opacity: 1, transform: 'none' }
-      ], { duration: 420, delay: Math.min(order++, 6) * 34, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' })
-      running.current.set(node, animation)
-      animation.onfinish = () => {
-        if (running.current.get(node) === animation) running.current.delete(node)
-      }
+      ], { duration: 175, delay: Math.min(animations.length, 4) * 12, easing: 'cubic-bezier(.2,.85,.25,1)', fill: 'backwards' }))
+      if (animations.length === 12) break
     }
-  })
-  useLayoutEffect(() => () => {
-    for (const animation of running.current.values()) animation.cancel()
-    running.current.clear()
-    seen.current.clear()
-    phase.current = null
-  }, [])
+    return () => { for (const animation of animations) animation.cancel() }
+  }, [key, reducedMotion, quality, ref, selector])
 }

@@ -1,5 +1,8 @@
+import { runJob, useJobs, cancelJob } from '../core/jobs'
+import { VirtualRows } from '../shared/virtualRows'
+import { useSystemReducedMotion } from '../core/systemMotion'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
+import { LayoutGroup, motion } from 'motion/react'
 import { useRuntime, p } from '../core/runtime'
 import { I } from '../../shared/channels'
 import { Icon, type IconName } from '../core/icons'
@@ -71,7 +74,7 @@ function fileIcon(name: string, media: boolean): IconName {
 }
 
 export function RemotePage({ nav }: { nav: NavState }) {
-  const { navigate, sources } = useRuntime()
+  const { navigate, sources } = useRuntime('navigate', 'sources')
   const tab = nav.remoteTab ?? 'sources'
   if (tab === 'config') {
     const source = nav.sourceId == null ? undefined : sources.find((item) => item.id === nav.sourceId)
@@ -84,9 +87,9 @@ export function RemotePage({ nav }: { nav: NavState }) {
 }
 
 function NetworkSourcesPage() {
-  const { t, settings, sources, deleteSource, toast, confirm, navigate } = useRuntime()
+  const { t, settings, sources, deleteSource, toast, confirm, navigate } = useRuntime('t', 'settings', 'sources', 'deleteSource', 'toast', 'confirm', 'navigate')
   const [filter, setFilter] = useState<ProtocolFilter>('all')
-  const systemReducedMotion = useReducedMotion()
+  const systemReducedMotion = useSystemReducedMotion()
   const reduceMotion = settings.reducedMotion || systemReducedMotion
   const contentRef = useRef<HTMLDivElement>(null)
   useItemRevealAnimation(filter, !!reduceMotion, contentRef)
@@ -155,7 +158,7 @@ function NetworkSourcesPage() {
 }
 
 function NetworkSourceCard({ source, onOpen, onEdit, onDelete }: { source: RemoteSource; onOpen: () => void; onEdit: () => void; onDelete: () => void }) {
-  const { t } = useRuntime()
+  const { t } = useRuntime('t')
   const info = protocolInfo(protocolForSource(source))
   const address = sourceAddress(source)
   const status = [t('connectionReady'), source.hasPassword ? t('savedCredentials') : t('optionalField'), source.autoReconnect === false ? t('manualReconnect') : t('automaticReconnect')].join(' · ')
@@ -182,8 +185,8 @@ function NetworkSourceCard({ source, onOpen, onEdit, onDelete }: { source: Remot
 }
 
 function NetworkConfigurationPage({ source, initialProtocol, onClose }: { source?: RemoteSource; initialProtocol: NetworkProtocol; onClose: () => void }) {
-  const { t, settings, saveSource, testSource, toast } = useRuntime()
-  const systemReducedMotion = useReducedMotion()
+  const { t, settings, saveSource, testSource, toast } = useRuntime('t', 'settings', 'saveSource', 'testSource', 'toast')
+  const systemReducedMotion = useSystemReducedMotion()
   const reduceMotion = settings.reducedMotion || systemReducedMotion
   const [form, setForm] = useState<RemoteSourceInput>(() => source ? sourceToInput(source) : emptySourceInput(initialProtocol))
   const [testing, setTesting] = useState(false)
@@ -407,7 +410,7 @@ const browserPathMemory = new Map<number, string>()
 type CollectedRemoteFile = { path: string; name: string; size: number; relativePath: string }
 
 function BrowserPage({ sourceId }: { sourceId?: number }) {
-  const { t, settings, sources, navigate, browseSource, addRemoteMedia, startDownload, toast, playRemoteEntry } = useRuntime()
+  const { t, settings, sources, navigate, browseSource, addRemoteMedia, startDownload, toast, playRemoteEntry, confirm } = useRuntime('t', 'settings', 'sources', 'navigate', 'browseSource', 'addRemoteMedia', 'startDownload', 'toast', 'playRemoteEntry', 'confirm')
   const source = sources.find((item) => item.id === sourceId) ?? null
   const [path, setPath] = useState('/')
   const [entries, setEntries] = useState<RemoteEntry[] | null>(null)
@@ -415,7 +418,7 @@ function BrowserPage({ sourceId }: { sourceId?: number }) {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const systemReducedMotion = useReducedMotion()
+  const systemReducedMotion = useSystemReducedMotion()
   const reduceMotion = settings.reducedMotion || systemReducedMotion
   const fileTableRef = useRef<HTMLDivElement>(null)
   useItemRevealAnimation(JSON.stringify([source?.id, path, query, loading]), !!reduceMotion, fileTableRef)
@@ -518,11 +521,12 @@ function BrowserPage({ sourceId }: { sourceId?: number }) {
   }, [entries, query])
   const dirs = useMemo(() => filtered.filter((entry) => entry.isDirectory), [filtered])
   const files = useMemo(() => filtered.filter((entry) => !entry.isDirectory), [filtered])
+  const visibleRows = useMemo(() => [...dirs, ...files], [dirs, files])
   const allFiles = useMemo(() => (entries ?? []).filter((entry) => !entry.isDirectory), [entries])
-  const selectedEntries = useMemo(() => (entries ?? []).filter((entry) => selected.has(entry.name)), [entries, selected])
+  const selectedEntries = useMemo(() => filtered.filter((entry) => selected.has(entry.name)), [filtered, selected])
   const selectedDirectories = useMemo(() => selectedEntries.filter((entry) => entry.isDirectory), [selectedEntries])
   const selectedFiles = useMemo(() => selectedEntries.filter((entry) => !entry.isDirectory), [selectedEntries])
-  const allSelected = (entries?.length ?? 0) > 0 && selectedEntries.length === entries?.length
+  const allSelected = filtered.length > 0 && filtered.every(entry => selected.has(entry.name))
   const selectedMedia = useMemo(() => selectedFiles.filter((entry) => MEDIA_RE.test(entry.name)), [selectedFiles])
   const entryPath = (name: string) => path.endsWith('/') ? path + name : `${path}/${name}`
   const navigatePath = (targetPath: string) => {
@@ -541,7 +545,7 @@ function BrowserPage({ sourceId }: { sourceId?: number }) {
     else next.add(name)
     return next
   })
-  const toggleAll = () => setSelected(allSelected ? new Set() : new Set((entries ?? []).map((entry) => entry.name)))
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(filtered.map(entry => entry.name)))
   const playBluray = (selection: string, image = false) => {
     if (!source) return
     const name = selection.split('/').filter(Boolean).at(-1) ?? source.name
@@ -555,59 +559,61 @@ function BrowserPage({ sourceId }: { sourceId?: number }) {
     if (!source || !MEDIA_RE.test(file.name)) return
     await playRemoteEntry(source.id, { ...file, path: entryPath(file.name) })
   }
-  const collectDirectoryFiles = async (directoryPath: string, rootName: string): Promise<CollectedRemoteFile[]> => {
-    if (!source) return []
-    const collected: CollectedRemoteFile[] = []
-    const pending = [{ remotePath: directoryPath, relativePath: rootName }]
-    const visited = new Set<string>()
-    while (pending.length > 0) {
-      const current = pending.shift()!
-      if (visited.has(current.remotePath)) continue
-      visited.add(current.remotePath)
-      const children = await browseSource(source.id, current.remotePath)
-      if (children == null) continue
-      for (const child of children) {
-        const childPath = current.remotePath.endsWith('/') ? current.remotePath + child.name : `${current.remotePath}/${child.name}`
-        const childRelativePath = `${current.relativePath}/${child.name}`
-        if (child.isDirectory) pending.push({ remotePath: childPath, relativePath: childRelativePath })
-        else collected.push({ path: childPath, name: child.name, size: child.size, relativePath: childRelativePath })
+  const processEntries = async (selection: RemoteEntry[], download: boolean) => {
+    if (!source || !selection.length) return
+    const zh = settings.language === 'zh'
+    const title = (download ? t('download') : t('addSelectedToLibrary')) + ' · ' + source.name
+    const nested = selection.some(entry=>entry.isDirectory)
+    if ((nested || selection.length>1) && !await confirm(title, [
+      t('selectedCount',{count:selection.length}),
+      nested ? (zh?'包含所选目录中的全部子目录和文件。':'Includes all files in selected folders and subfolders.') : '',
+      download ? (zh?'已有文件会保留，同名文件自动编号。':'Existing files will be kept. Name conflicts are numbered.') : ''
+    ].filter(Boolean).join('\n'))) return
+    if (selection === selectedEntries) setSelected(new Set())
+    const summary = await runJob(title, async (job, signal, update, fail) => {
+      const pending = selection.map(entry => ({ entry, path: entryPath(entry.name), relative: entry.name }))
+      const visited = new Set<string>()
+      const batch: CollectedRemoteFile[] = []
+      const commit = async () => {
+        if (!batch.length || signal.aborted) return
+        const rows = batch.splice(0)
+        try {
+          const added = await addRemoteMedia(source.id, rows, false)
+          job.completed += added
+          job.skipped += rows.length - added
+        } catch (error) { for (const row of rows) fail(row.name+' · '+String(error)) }
       }
-    }
-    return collected
-  }
-  const importDirectory = async (directory: RemoteEntry) => {
-    if (!source) return
-    const files = (await collectDirectoryFiles(entryPath(directory.name), directory.name)).filter((file) => MEDIA_RE.test(file.name))
-    if (files.length === 0) { toast('info', t('directoryNoMediaNotification', { name: directory.name })); return }
-    await addRemoteMedia(source.id, files.map((file) => ({ path: file.path, name: file.name, size: file.size })), false)
-    toast('success', t('directoryImportedNotification', { name: directory.name, count: files.length }))
-  }
-  const downloadDirectory = async (directory: RemoteEntry) => {
-    if (!source) return
-    const files = await collectDirectoryFiles(entryPath(directory.name), directory.name)
-    for (const file of files) await startDownload(source.id, file.path, file.relativePath, false)
-    toast(files.length > 0 ? 'success' : 'info', files.length > 0 ? t('directoryDownloadQueuedNotification', { name: directory.name, count: files.length }) : t('directoryEmptyNotification', { name: directory.name }))
-    if (files.length > 0) navigate({ section: 'remote', remoteTab: 'downloads' })
-  }
-  const collectSelectedFiles = async (): Promise<CollectedRemoteFile[]> => {
-    const result: CollectedRemoteFile[] = selectedFiles.map((file) => ({ path: entryPath(file.name), name: file.name, size: file.size, relativePath: file.name }))
-    for (const directory of selectedDirectories) result.push(...await collectDirectoryFiles(entryPath(directory.name), directory.name))
-    return result
-  }
-  const importSelected = async () => {
-    if (!source) return
-    const files = (await collectSelectedFiles()).filter((file) => MEDIA_RE.test(file.name))
-    if (files.length === 0) { toast('info', t('noMatchingMedia')); return }
-    await addRemoteMedia(source.id, files.map((file) => ({ path: file.path, name: file.name, size: file.size })))
-    setSelected(new Set())
-  }
-  const downloadSelected = async () => {
-    if (!source) return
-    const files = await collectSelectedFiles()
-    if (files.length === 0) { toast('info', t('emptySource')); return }
-    for (const file of files) await startDownload(source.id, file.path, file.relativePath, false)
-    toast('success', t('filesDownloadQueuedNotification', { count: files.length }))
-    navigate({ section: 'remote', remoteTab: 'downloads' })
+      for (let i = 0; i < pending.length && !signal.aborted; i++) {
+        const { entry, path, relative } = pending[i]
+        if (visited.has(path)) continue
+        visited.add(path)
+        job.scanned++
+        try {
+          if (entry.isDirectory) {
+            const children = await browseSource(source.id, path)
+            if (!children) fail(relative)
+            else for (const child of children) {
+              if (child.name === '.' || child.name === '..') continue
+              pending.push({ entry: child, path: path + '/' + child.name, relative: relative + '/' + child.name })
+            }
+          } else if (download) {
+            const result = await p<'added' | 'duplicate' | 'failed'>(I.downloadEnqueue, source.id, path, relative)
+            if (result === 'added') job.completed++
+            else if (result === 'duplicate') job.skipped++
+            else fail(relative)
+          } else if (MEDIA_RE.test(entry.name)) {
+            batch.push({ path, relativePath: relative, name: entry.name, size: entry.size })
+            if (batch.length >= 100) await commit()
+          } else job.skipped++
+        } catch (error) { fail(relative + ' · ' + String(error)) }
+        update()
+      }
+      await commit()
+    })
+    const verb = download ? (zh ? '已入队' : 'Queued') : (zh ? '已导入' : 'Imported')
+    toast(summary.failures ? 'error' : summary.completed ? 'success' : 'info',
+      [summary.status === 'cancelled' ? (zh ? '已取消' : 'Cancelled') : '', verb + ' ' + summary.completed,
+       (zh ? '跳过 ' : 'Skipped ') + summary.skipped, (zh ? '失败 ' : 'Failed ') + summary.failures].filter(Boolean).join(' · '))
   }
   const crumbs = useMemo(() => {
     const result: { label: string; path: string }[] = []
@@ -692,12 +698,13 @@ function BrowserPage({ sourceId }: { sourceId?: number }) {
               <button type="button" className={`network-toolbar-button ${loading ? 'is-loading' : ''}`} data-tooltip={t('refresh')} aria-label={t('refresh')} onClick={() => void load(path)}><Icon name="refresh" size={16} /></button>
             </div>
           </div>
-          <label className="network-browser-search"><Icon name="search" size={16} /><input type="search" aria-label={t('browserSearchPlaceholder')} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('browserSearchPlaceholder')} /></label>
+          <label className="network-browser-search"><Icon name="search" size={16} /><input type="search" aria-label={t('browserSearchPlaceholder')} value={query} onChange={(event) => { setQuery(event.target.value); setSelected(new Set()); fileTableRef.current?.scrollTo(0, 0) }} placeholder={t('browserSearchPlaceholder')} /></label>
         </div>
         <div className="network-browser-summary">
+          <BatchStatus />
           <span>{t('foldersCount', { count: (entries?.length ?? 0) - allFiles.length })}</span>
           <span>{t('filesCount', { count: allFiles.length })}</span>
-          <button type="button" aria-pressed={allSelected} disabled={!entries?.length || loading || !!error} onClick={toggleAll}><Icon name={allSelected ? 'check' : 'plus'} size={14} />{t(allSelected ? 'deselectAll' : 'selectAll')}</button>
+          <button type="button" aria-pressed={allSelected} disabled={!filtered.length || loading || !!error} onClick={toggleAll}><Icon name={allSelected ? 'check' : 'plus'} size={14} />{t(allSelected ? 'deselectAll' : 'selectAll')}</button>
         </div>
 
         <div ref={fileTableRef} key={`${source.id}:${path}`} className="network-file-table">
@@ -712,19 +719,20 @@ function BrowserPage({ sourceId }: { sourceId?: number }) {
               </div>
             </div>
           )}
-          {!loading && !error && dirs.map((directory) => (
+          {!loading && !error && <VirtualRows items={visibleRows} viewport={fileTableRef} height={54} rowKey={row => row.name}>{file => {
+            const directory = file
+            if (directory.isDirectory) return (
             <div key={`d-${directory.name}`} data-item-reveal={`directory:${directory.name}`} className={`network-file-row directory ${selected.has(directory.name) ? 'selected' : ''}`} onClick={() => enterDir(directory)}>
               <span className="network-file-name"><button type="button" className="network-file-check" role="checkbox" aria-checked={selected.has(directory.name)} aria-label={`${t('selectItem')}: ${directory.name}`} onClick={(event) => { event.stopPropagation(); toggleSelect(directory.name) }} onDoubleClick={(event) => event.stopPropagation()}>{selected.has(directory.name) && <Icon name="check" size={11} />}</button><span className="network-file-icon"><Icon name="folder" size={20} /></span><strong data-tooltip={directory.name}>{directory.name}</strong></span><span>—</span><span>{directory.modifiedAt ? dateFormatter.format(new Date(directory.modifiedAt)) : '—'}</span>
               <span className="network-file-actions">
                 {/^bdmv$/i.test(directory.name) ? blurayAction(entryPath(directory.name)) : (
-                  <button type="button" data-tooltip={t('addDirectoryToLibrary')} aria-label={t('addDirectoryToLibrary')} onClick={(event) => { event.stopPropagation(); void importDirectory(directory) }}><Icon name="library" size={15} /></button>
+                  <button type="button" data-tooltip={t('addDirectoryToLibrary')} aria-label={t('addDirectoryToLibrary')} onClick={(event) => { event.stopPropagation(); void processEntries([directory], false) }}><Icon name="library" size={15} /></button>
                 )}
-                <button type="button" data-tooltip={t('downloadDirectory')} aria-label={t('downloadDirectory')} onClick={(event) => { event.stopPropagation(); void downloadDirectory(directory) }}><Icon name="download" size={15} /></button>
+                <button type="button" data-tooltip={t('downloadDirectory')} aria-label={t('downloadDirectory')} onClick={(event) => { event.stopPropagation(); void processEntries([directory], true) }}><Icon name="download" size={15} /></button>
                 <button type="button" data-tooltip={t('open')} aria-label={t('open')} onClick={(event) => { event.stopPropagation(); enterDir(directory) }}><Icon name="chevronRight" size={16} /></button>
               </span>
             </div>
-          ))}
-          {!loading && !error && files.map((file) => {
+            )
             const media = MEDIA_RE.test(file.name)
             const discIndex = /^index\.bdmv$/i.test(file.name)
             const discImage = /\.iso$/i.test(file.name)
@@ -745,7 +753,7 @@ function BrowserPage({ sourceId }: { sourceId?: number }) {
                 </span>
               </div>
             )
-          })}
+          }}</VirtualRows>}
           {!loading && !error && entries?.length === 0 && <div className="network-file-empty"><Icon name="folder" size={24} /><strong>{t('emptySource')}</strong></div>}
           {!loading && !error && entries && entries.length > 0 && filtered.length === 0 && <div className="network-file-empty"><Icon name="search" size={24} /><strong>{t('noFolderMatches')}</strong></div>}
         </div>
@@ -754,8 +762,8 @@ function BrowserPage({ sourceId }: { sourceId?: number }) {
           <LiquidGlass pane />
           <span><Icon name="check" size={15} />{t('selectedCount', { count: selectedEntries.length })}</span>
           <button type="button" className="network-quiet-action" onClick={() => setSelected(new Set())}>{t('cancel')}</button>
-          <button type="button" className="network-secondary-action" disabled={selectedMedia.length === 0 && selectedDirectories.length === 0} onClick={() => void importSelected()}><Icon name="library" size={16} />{t('addSelectedToLibrary')}</button>
-          <button type="button" className="network-primary-action" onClick={() => void downloadSelected()}><Icon name="download" size={16} />{t('downloadSelected')}</button>
+          <button type="button" className="network-secondary-action" disabled={selectedMedia.length === 0 && selectedDirectories.length === 0} onClick={() => void processEntries(selectedEntries, false)}><Icon name="library" size={16} />{t('addSelectedToLibrary')}</button>
+          <button type="button" className="network-primary-action" onClick={() => void processEntries(selectedEntries, true)}><Icon name="download" size={16} />{t('downloadSelected')}</button>
         </div>
       )}
       </section>
@@ -770,4 +778,14 @@ function NetworkBrowserSkeleton() {
 
 function showCurrentBreadcrumb(element: HTMLElement | null) {
   if (element) element.scrollLeft = element.scrollWidth
+}
+
+function BatchStatus() {
+  const {t}=useRuntime('t')
+  const jobs=useJobs()
+  return <>{jobs.filter(job=>job.status==='running').map(job=>
+    <button key={job.id} type="button" data-tooltip={job.title} onClick={()=>cancelJob(job.id)}>
+      {job.completed} / {job.scanned} · {t('cancel')}
+    </button>
+  )}</>
 }

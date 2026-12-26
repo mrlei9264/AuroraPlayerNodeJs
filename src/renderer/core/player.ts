@@ -103,6 +103,36 @@ export class PlayerEngine {
   private readonly spectrumListeners = new Set<(samples: Float32Array) => void>()
   private lastSpectrumAt = 0
   private raf = 0
+  private heartbeat = 0
+  private audioLanguage = ''
+  private autoSubtitles = false
+
+  setTrackPreferences(language: string, subtitles: boolean): void {
+    this.audioLanguage = language
+    this.autoSubtitles = subtitles
+  }
+
+  trackSelection() {
+    return { video: this.selectedVideoTrack, audio: this.selectedAudioTrack, subtitle: this.selectedSubtitleTrack }
+  }
+
+  private reschedule = () => {
+    if (this.raf) cancelAnimationFrame(this.raf)
+    if (this.heartbeat) window.clearTimeout(this.heartbeat)
+    this.raf = this.heartbeat = 0
+    this.schedule()
+  }
+
+  private schedule() {
+    if (this.disposed || this.raf || this.heartbeat || this.session.idle || this.session.phase === 'error') return
+    const seeking = this.seekTarget !== null || this.seekingGesture
+    if (this.session.paused && !seeking && this.session.loaded && !this.session.buffering) return
+    if (!document.hidden && (seeking || (this.session.kind === 'audio' && this.spectrumListeners.size))) {
+      this.raf = requestAnimationFrame(this.loop)
+    } else {
+      this.heartbeat = window.setTimeout(() => this.loop(performance.now()), document.hidden ? 1000 : 200)
+    }
+  }
   private lastFrameAt = 0
   private frameCount = 0
   private lastSessionEmitAt = 0
@@ -144,14 +174,15 @@ export class PlayerEngine {
     if (!this.disposed) return
     this.disposed = false
     document.body.appendChild(this.hiddenHost)
-    this.raf = requestAnimationFrame(this.loop)
+    document.addEventListener('visibilitychange', this.reschedule)
+    this.schedule()
   }
 
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    cancelAnimationFrame(this.raf)
-    this.raf = 0
+    document.removeEventListener('visibilitychange', this.reschedule)
+    this.reschedule()
     this.ev = {}
     this.stop()
     this.hiddenHost.remove()
@@ -159,9 +190,10 @@ export class PlayerEngine {
 
   onSpectrum(listener: (samples: Float32Array) => void): () => void {
     this.spectrumListeners.add(listener)
+    this.reschedule()
     return () => {
       this.spectrumListeners.delete(listener)
-      if (!this.spectrumListeners.size) this.pcmSpectrum.reset()
+      if (!this.spectrumListeners.size) { this.pcmSpectrum.reset(); this.reschedule() }
     }
   }
 
@@ -700,7 +732,14 @@ private fallbackToMpvAudio(): void {
   private setTrackCatalog(catalog: MediaTrackCatalog): void {
     this.detectedTracks = catalog
     this.selectedVideoTrack = Math.max(0, catalog.video.findIndex((track) => track.default))
-    this.selectedAudioTrack = Math.max(0, catalog.audio.findIndex((track) => track.default))
+    const aliases: Record<string,string> = { zh:'zho',chi:'zho',cmn:'zho',en:'eng',ja:'jpn',ko:'kor',fr:'fra',fre:'fra',de:'deu',ger:'deu',es:'spa' }
+    const language = this.audioLanguage.toLowerCase()
+    const preferred = language ? catalog.audio.findIndex(track => {
+      const code = track.language?.toLowerCase().split(/[-_]/)[0] || ''
+      return (aliases[code] || code) === language
+    }) : -1
+    this.selectedAudioTrack = preferred >= 0 ? preferred : Math.max(0, catalog.audio.findIndex(track => track.default))
+    this.selectedSubtitleTrack = this.autoSubtitles && catalog.subtitles.length ? Math.max(0, catalog.subtitles.findIndex(track => track.default)) : -1
     this.ev.onTracks?.(catalog)
     if (this.session.loaded) this.runCommand(() => this.applySelectedTracks())
   }
@@ -1019,7 +1058,8 @@ private ensureAudioGraph(): void {
 
   private loop = (now: number): void => {
     if (this.disposed) return
-    this.raf = requestAnimationFrame(this.loop)
+    this.raf = this.heartbeat = 0
+    this.schedule()
     this.frameCount += 1
     if (now - this.lastFrameAt >= 1000) {
       const fps = this.lastFrameAt ? (this.frameCount * 1000) / (now - this.lastFrameAt) : 0
@@ -1027,7 +1067,7 @@ private ensureAudioGraph(): void {
       this.frameCount = 0
       if (this.session.kind === 'audio') this.ev.onFps?.(fps)
     }
-    if (this.analyser && now - this.lastSpectrumAt >= 20) {
+    if (!document.hidden && this.spectrumListeners.size && this.analyser && now - this.lastSpectrumAt >= 20) {
       this.lastSpectrumAt = now
       const playing = this.session.loaded && !this.session.paused && !this.session.buffering &&
         !this.session.seeking && !this.seekingGesture && !this.muted && this.volume > 0
@@ -1036,7 +1076,7 @@ private ensureAudioGraph(): void {
         mapFrequencyBands(this.frequencyData, this.ctx.sampleRate / this.analyser.fftSize, this.spectrum)
       } else this.spectrum.fill(0)
       this.emitSpectrum(new Float32Array(this.spectrum))
-    } else if (this.mpvAudio && this.session.mediaId != null && this.spectrumListeners.size && now - this.lastSpectrumAt >= 20) {
+    } else if (!document.hidden && this.mpvAudio && this.session.mediaId != null && this.spectrumListeners.size && now - this.lastSpectrumAt >= 20) {
       this.lastSpectrumAt = now
       const playing = this.session.loaded && !this.session.paused && !this.session.buffering &&
         !this.session.seeking && !this.seekingGesture && this.seekTarget === null
@@ -1247,6 +1287,7 @@ private updateVideoClockStall(now: number): void {
   private clearLoadTimeout(): void { window.clearTimeout(this.loadTimeout); this.loadTimeout = 0 }
 
   private emitSessionThrottled(): void {
+    this.schedule()
     const now = performance.now()
     if (now - this.lastSessionEmitAt < 100) return
     this.lastSessionEmitAt = now
@@ -1254,6 +1295,7 @@ private updateVideoClockStall(now: number): void {
   }
 
   private emitSession(): void {
+    this.schedule()
     this.ev.onSession?.({ ...this.session, volume: this.volume, muted: this.muted, speed: this.speed })
   }
 

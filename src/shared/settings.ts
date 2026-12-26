@@ -1,10 +1,19 @@
 export interface AppSettingsData {
   language: 'en' | 'zh'
   accentIndex: number
-  themeStyle: 'classic'
-  appIcon: string
+  startupMode: 'full' | 'simple' | 'quick'
+  accentOverride: string
+  backgroundStrength: number
+  previewLimitMB: number
+  seekStep: number
+  autoSubtitles: boolean
+  audioLanguage: string
+  shortcutPlay: string
+  shortcutMute: string
+  shortcutFullscreen: string
   fontFamily: string
   fontSize: 12 | 13 | 14 | 15 | 16
+  visualQuality: 'auto' | 'high' | 'balanced' | 'saver'
   reducedMotion: boolean
   reduceTransparency: boolean
   startupAnimationEnabled: boolean
@@ -28,10 +37,19 @@ export interface AppSettingsData {
 export const DEFAULT_APP_SETTINGS: Readonly<AppSettingsData> = Object.freeze({
   language: 'zh',
   accentIndex: 1,
-  themeStyle: 'classic',
-  appIcon: 'app_icon.png',
+  startupMode: 'simple',
+  accentOverride: '',
+  backgroundStrength: 45,
+  previewLimitMB: 512,
+  seekStep: 10,
+  autoSubtitles: false,
+  audioLanguage: '',
+  shortcutPlay: 'k',
+  shortcutMute: 'm',
+  shortcutFullscreen: 'f',
   fontFamily: 'Space Grotesk Variable',
   fontSize: 13,
+  visualQuality: 'auto',
   reducedMotion: false,
   reduceTransparency: false,
   startupAnimationEnabled: true,

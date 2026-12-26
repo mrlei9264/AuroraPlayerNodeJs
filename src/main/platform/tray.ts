@@ -9,13 +9,12 @@ export class TrayController {
 
   constructor(
     private getWindow: () => BrowserWindow | null,
-    private notify: (title: string, message: string) => void,
-    private getAppIconName: () => string = () => 'app_icon.png'
+    private notify: (title: string, message: string) => void
   ) {}
 
   init(): void {
     try {
-      const icon = nativeImage.createFromBuffer(makeAppIcon(32, this.getAppIconName()))
+      const icon = nativeImage.createFromBuffer(makeAppIcon(32))
       this.tray = new Tray(icon)
       this.tray.setToolTip('Aurora Player')
       this.tray.on('click', () => {
@@ -33,10 +32,6 @@ export class TrayController {
   updateSession(session: SessionState): void {
     this.session = session
     this.tray?.setContextMenu(this.buildMenu())
-  }
-
-  refreshIcon(): void {
-    this.tray?.setImage(nativeImage.createFromBuffer(makeAppIcon(32, this.getAppIconName())))
   }
 
   private buildMenu(): Menu {
@@ -76,7 +71,7 @@ export class TrayController {
   showNotification(title: string, message: string): void {
     this.notify(title, message)
     if (Notification.isSupported()) {
-      new Notification({ title, body: message, icon: nativeImage.createFromBuffer(makeAppIcon(64, this.getAppIconName())) }).show()
+      new Notification({ title, body: message, icon: nativeImage.createFromBuffer(makeAppIcon(64)) }).show()
     }
   }
 

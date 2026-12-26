@@ -59,7 +59,7 @@
 .network-tree-caption svg { color: var(--accent-end); }
 .network-source-tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: 2px 7px 16px; }
 .network-source-tree-link-row, .network-tree-directory { display: flex; align-items: center; min-height: 35px; border-left: 2px solid transparent; border-radius: 8px; color: var(--fg1); }
-.network-source-tree-link-row:hover, .network-tree-directory:hover { color: var(--fg0); }
+.network-source-tree-link-row:hover, .network-tree-directory:hover { color: var(--fg0); background: var(--control-tint); }
 .network-source-tree-link.active > .network-source-tree-link-row, .network-tree-directory.active { border-left-color: var(--accent-end); color: var(--accent-end); background: color-mix(in srgb, var(--accent) 9%, transparent); }
 .network-tree-expand { display: grid; place-items: center; flex: 0 0 24px; width: 24px; height: 30px; color: var(--fg2); border-radius: 5px; }
 .network-tree-expand:hover { color: var(--accent-end); }
@@ -127,22 +127,26 @@
 .network-file-head > span:first-child { padding-left: 48px; }
 .network-file-row { min-height: var(--browser-file-row-height); margin-top: var(--browser-file-row-gap); padding: 6px 8px 6px 6px; border-left: 2px solid transparent; border-bottom: 1px solid color-mix(in srgb, var(--fg0) 6%, transparent); border-radius: 8px; color: var(--fg1); font-size: calc(14px * var(--font-scale, 1)); font-variant-numeric: tabular-nums; cursor: pointer; }
 .network-file-row:nth-child(even) { background: color-mix(in srgb, var(--fg0) 3%, transparent); }
-.network-file-row:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.network-file-row.selected { border-left-color: var(--accent-end); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.network-file-row:is(:hover, :focus-within) { background: var(--control-tint); }
+.network-file-row.selected { color: var(--fg0); border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .network-file-name { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .network-file-name strong { min-width: 0; overflow: hidden; color: var(--fg0); font-size: calc(14px * var(--font-scale, 1)); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .network-file-row.directory:hover .network-file-name strong { color: var(--accent-end); }
-.network-file-check { flex: 0 0 15px; width: 15px; height: 15px; }
+.network-file-check { flex: 0 0 18px; width: 18px; height: 18px; }
 .network-file-check { display: grid; place-items: center; padding: 0; border: 1px solid color-mix(in srgb, var(--fg0) 25%, transparent); border-radius: 3px; background: transparent; color: var(--bg0); }
 .network-file-check:hover { border-color: var(--accent-end); }
 .network-file-check[aria-checked='true'] { border-color: var(--accent); background: var(--accent); }
 .network-file-icon { display: grid; place-items: center; flex: 0 0 26px; height: 26px; border-radius: 7px; color: var(--fg2); background: color-mix(in srgb, var(--fg0) 4%, transparent); }
 .network-file-icon > svg { width: 15px; height: 15px; }
 .directory .network-file-icon, .media-file .network-file-icon { color: var(--accent-end); background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.network-file-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; opacity: .7; }
+.network-file-actions { transition: opacity var(--m-fast); display: flex; align-items: center; justify-content: flex-end; gap: 2px; opacity: .7; }
 .network-file-row:hover .network-file-actions, .network-file-row:focus-within .network-file-actions { opacity: 1; }
 .network-file-actions button { display: grid; place-items: center; width: 26px; height: 28px; padding: 0; border-radius: 6px; color: var(--fg1); }
-.network-file-actions button:hover { color: var(--accent-end); }
+.network-file-actions button:is(:hover, :focus-visible) { color: var(--accent); background: var(--control-hover); }
+.network-file-actions button:active { transform: scale(.95); }
+.network-file-row.selected .network-file-icon { color: var(--accent); background: var(--accent-soft); }
+.network-file-row { transition: background-color var(--m-fast), border-color var(--m-fast); }
+.network-file-row.selected .network-file-actions { opacity: 1; }
 .network-file-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-height: 280px; padding: 30px; color: var(--fg2); }
 .network-file-empty > svg { color: var(--accent-end); }
 .network-file-empty strong { font-size: calc(14px * var(--font-scale, 1)); font-weight: 500; }

@@ -1,0 +1,67 @@
+.virtual-scroll { height: min(46vh, 540px); min-height: 160px; overflow: auto; overscroll-behavior: contain; }
+.tools-drawer {
+  position: fixed;
+  inset: 14px 14px 14px auto;
+  margin: 0;
+  width: min(460px, 90vw);
+  height: calc(100% - 28px);
+  max-height: none;
+  padding: 0;
+  border-radius: 22px;
+  background: linear-gradient(160deg,var(--accent-soft), transparent 35%), var(--bg1);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 20px 72px var(--shadow);
+  color: var(--fg0);
+  color-scheme: dark;
+  -webkit-app-region: no-drag;
+}
+.tools-drawer::backdrop { background: rgb(0 0 0 / .42); }
+.tools-drawer > section { display: flex; flex-direction: column; height: 100%; padding: 20px; gap: 14px; }
+.tool-line, .tools-drawer header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+}
+.tools-drawer header, .tools-drawer > section > .tool-line { flex: none; }
+.tools-drawer h2 { font-size: var(--text-xl); font-weight: 620; }
+button.tool-entry:hover { background: var(--control-hover); }
+.tool-results { overflow: auto; min-height: 0; flex: 1; scrollbar-gutter: stable; }
+.tool-entry { display: grid; gap: 4px; align-content: center; text-align: left; width: 100%; min-width: 0; min-height: 60px; border-radius: 12px; padding: 8px 10px; }
+.tool-entry > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-line > button { flex-shrink: 0; }
+.tools-drawer :is(small,p) { color: var(--fg2); line-height: 1.5; overflow-wrap: anywhere; }
+.tool-editor, .tool-editor label { display: grid; gap: 10px; }
+.tool-editor { gap: 18px; overflow: auto; }
+.tool-editor input, .tools-drawer input, .settings-sidebar input { width: 100%; min-width: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.reduce-motion) .aurora-frame:not([data-quality='saver']) .tools-drawer[open] {
+    animation: enter-drawer 210ms var(--ease-out);
+  }
+}
+@keyframes enter-drawer { from { opacity: .25; transform: translateX(22px); } }
+.settings-sidebar { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; padding-bottom: var(--prism-dock-clearance); }
+.settings-sidebar > input { flex-shrink: 0; }
+#root .prism-shell .settings-sidebar .settings-tabs { min-height: 0; max-height: none; flex-wrap: nowrap; }
+.settings-row-copy { min-width: 0; overflow-wrap: anywhere; }
+.settings-rows > .tool-line { flex-wrap: wrap; padding-block: 12px; }
+.settings-row-control input[type=color] { width: 38px; height: 34px; border: 0; background: none; cursor: pointer; }
+.settings-sidebar > .input:focus { border-color: var(--border); background: var(--bg1); box-shadow: none; }
+.media-details-preview-controls { flex-wrap: wrap; gap: 6px; }
+.media-details-preview-controls button { display: flex; align-items: center; gap: 5px; padding: 7px 12px; border-radius: var(--r-pill); background: var(--control-tint); }
+.media-details-preview-controls button:hover { color: var(--accent); background: var(--control-hover); }
+@media (max-width: 1190px), (max-height: 700px) {
+  #root .prism-shell .settings-tabs .settings-tab { min-height: 33px; padding: 5px 8px; }
+  #root .prism-shell .library-organize-row { gap: 6px; padding-bottom: 6px; }
+  #root .prism-shell .library-toolbar-actions .library-action { width: 32px; height: 32px; padding: 4px; }
+  #root .prism-shell .library-toolbar-hint, #root .prism-shell .library-toolbar-info { display: none; }
+  .aurora-nav button { min-height: 38px; padding-inline: 10px; }
+  .recent-switch button { font-size: var(--text-sm); }
+}
+
+#root .prism-shell .playlists-page {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--page-top) var(--page-gutter) var(--prism-dock-clearance);
+}
+.playlists-page > .grid { align-content: start; }
+.playlists-page .playlist-card { text-align: left; color: var(--fg0); background: var(--prism-control); border-color: var(--prism-outline); }
+.playlists-page .playlist-card:hover { background: var(--control-hover); }
+#root .prism-shell .settings-no-results { display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--fg2); }

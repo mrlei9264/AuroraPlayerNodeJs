@@ -1,4 +1,4 @@
-import { BrowserWindow, shell, ipcMain, nativeImage } from 'electron'
+import { BrowserWindow, shell, ipcMain } from 'electron'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import fs from 'fs'
@@ -8,7 +8,6 @@ import { MEDIA_EXTS } from '../../shared/types'
 import { DEFAULT_APP_SETTINGS, type AppSettingsData } from '../../shared/settings'
 import { colorThemeAt, normalizeColorThemeIndex } from '../../shared/colorThemes'
 import type { CredentialStore } from '../remote/credentials'
-import { makeAppIcon } from '../util'
 import { writeFileAtomically } from './atomicFile'
 
 export type { AppSettingsData }
@@ -133,9 +132,8 @@ export class AppSettings {
   init(): void {
     ipcMain.handle(I.settingsGet, () => this.store.all())
     ipcMain.handle(I.fontsList, () => getAvailableFontFamilies())
-    ipcMain.handle(I.settingsPatch, (_e, partial: Partial<AppSettingsData>) => this.applyPatch(partial))
+    ipcMain.handle(I.settingsPatch, (_e, partial: Partial<AppSettingsData>) => this.applyPatch(partial, true))
     this.applySystemEffects('accentIndex')
-    this.applySystemEffects('appIcon')
   }
 
   applyPatch(partial: Partial<AppSettingsData>, immediate = false): Promise<AppSettingsData> {
@@ -168,10 +166,6 @@ export class AppSettings {
       const win = BrowserWindow.getAllWindows()[0]
       win?.setBackgroundColor(colorThemeAt(this.store.get('accentIndex')).windowBackground)
     }
-    if (key === 'appIcon') {
-      const icon = nativeImage.createFromBuffer(makeAppIcon(256, this.store.get('appIcon')))
-      BrowserWindow.getAllWindows()[0]?.setIcon(icon)
-    }
   }
 
   private async persistProxyPassword(password: string): Promise<void> {
@@ -186,14 +180,23 @@ export function sanitizeSettings(input: unknown): Partial<AppSettingsData> {
   const raw = input as Record<string, unknown>
   const result: Partial<AppSettingsData> = {}
   if (raw.language === 'en' || raw.language === 'zh') result.language = raw.language
-  result.themeStyle = 'classic'
+  if (['full', 'simple', 'quick'].includes(String(raw.startupMode))) result.startupMode = raw.startupMode as AppSettingsData['startupMode']
+  if (typeof raw.accentOverride === 'string' && (!raw.accentOverride || /^#[a-f0-9]{6}$/i.test(raw.accentOverride))) result.accentOverride = raw.accentOverride
+  if (typeof raw.audioLanguage === 'string') result.audioLanguage = raw.audioLanguage.slice(0, 20)
+  for (const key of ['shortcutPlay', 'shortcutMute', 'shortcutFullscreen'] as const) {
+    const code = raw[key]
+    if (typeof code === 'string' && /^[a-z0-9]$/i.test(code)) result[key] = code.toLowerCase()
+  }
+  if (Number.isFinite(raw.backgroundStrength)) result.backgroundStrength = Math.max(10, Math.min(80, Number(raw.backgroundStrength)))
+  if ([128, 256, 512, 1024, 2048].includes(Number(raw.previewLimitMB))) result.previewLimitMB = Number(raw.previewLimitMB)
+  if ([5,10,15,30,60].includes(Number(raw.seekStep))) result.seekStep = Number(raw.seekStep)
+  if (raw.visualQuality === 'auto' || raw.visualQuality === 'high' || raw.visualQuality === 'balanced' || raw.visualQuality === 'saver') result.visualQuality = raw.visualQuality
   if (Number.isFinite(raw.accentIndex)) result.accentIndex = normalizeColorThemeIndex(Number(raw.accentIndex))
-  if (typeof raw.appIcon === 'string') result.appIcon = raw.appIcon
   if (typeof raw.backgroundImage === 'string') result.backgroundImage = raw.backgroundImage
   if (typeof raw.fontFamily === 'string') result.fontFamily = raw.fontFamily
   if ([12, 13, 14, 15, 16].includes(Number(raw.fontSize))) result.fontSize = Number(raw.fontSize) as AppSettingsData['fontSize']
   if (Number.isFinite(raw.playbackVolume)) result.playbackVolume = Math.max(0, Math.min(100, Math.round(Number(raw.playbackVolume))))
-  for (const key of ['reducedMotion', 'reduceTransparency', 'startupAnimationEnabled', 'backgroundImageEnabled', 'resumePlayback', 'performanceHudEnabled', 'autoplayNextMedia', 'proxyEnabled', 'proxyBypassLocal'] as const) {
+  for (const key of ['autoSubtitles', 'reducedMotion', 'reduceTransparency', 'startupAnimationEnabled', 'backgroundImageEnabled', 'resumePlayback', 'performanceHudEnabled', 'autoplayNextMedia', 'proxyEnabled', 'proxyBypassLocal'] as const) {
     if (typeof raw[key] === 'boolean') result[key] = raw[key]
   }
   if (raw.navigationPlayPrimaryAction === 'open-player' || raw.navigationPlayPrimaryAction === 'toggle-playback') result.navigationPlayPrimaryAction = raw.navigationPlayPrimaryAction

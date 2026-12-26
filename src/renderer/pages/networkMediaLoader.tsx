@@ -1,17 +1,16 @@
 import React from 'react'
 import bundledAppIconUrl from '../assets/icon/app_icon.png'
 
-export function NetworkMediaLoader({ label, bytesPerSecond, showSpeed = true, iconUrl }: {
+export function NetworkMediaLoader({ label, bytesPerSecond, showSpeed = true }: {
   label: string
   bytesPerSecond: number
   showSpeed?: boolean
-  iconUrl?: string | null
 }) {
   return (
     <div className="network-media-loading" role="status" aria-live="polite" aria-label={label}>
       <div className="network-media-loading-graphic" aria-hidden="true">
         <span className="network-media-loading-icon-shell">
-          <img src={iconUrl || bundledAppIconUrl} alt="" />
+          <img src={bundledAppIconUrl} alt="" />
           <span className="network-media-loading-sheen" />
         </span>
         <span className="network-media-loading-wave">

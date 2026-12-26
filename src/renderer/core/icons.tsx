@@ -9,7 +9,7 @@ const paths: Record<string, string> = {
   stop: 'M6 6h12v12H6z',
   volume: 'M3 9v6h4l5 5V4L7 9H3zM16 8a5 5 0 010 8M18.5 5.5a9 9 0 010 13',
   volumeMute: 'M3 9v6h4l5 5V4L7 9H3zm14 0l4 6m0-6l-4 6',
-  shuffle: 'M18 4l2 2-2 2M2 6h3c5 0 5 12 10 12h3m0 0l-2-2m2 2l2-2M18 18l2-2-2-2M2 18h3c1.5 0 2.6-.4 3.4-1',
+  shuffle: 'M3 6h2.5c5.5 0 7.5 12 13 12H21m-3-3 3 3-3 3M3 18h2.5c2.4 0 4-2 5.3-4M13.2 10c1.3-2 2.9-4 5.3-4H21m-3-3 3 3-3 3',
   repeat: 'M17 2l4 4-4 4M3 11V9a4 4 0 014-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 01-4 4H3',
   repeatOne: 'M17 2l4 4-4 4M3 11V9a4 4 0 014-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 01-4 4H3M12 9v6m0-6l-1.5 1M12 9l1.5 1',
   folder: 'M3 6a2 2 0 012-2h5l2 2h7a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6z',
@@ -29,7 +29,7 @@ const paths: Record<string, string> = {
   close: 'M6 6l12 12M18 6L6 18',
   minimize: 'M5 12h14',
   maximize: 'M5 5h14v14H5z',
-  restore: 'M7 7h10v10H7zM5 5h10v2M17 5h2v10',
+  restore: 'M4 8h12v12H4zM8 8V4h12v12h-4',
   chevronLeft: 'M15 6l-6 6 6 6',
   chevronRight: 'M9 6l6 6-6 6',
   chevronDown: 'M6 9l6 6 6-6',
@@ -86,8 +86,8 @@ const paths: Record<string, string> = {
 
 export type IconName = keyof typeof paths
 
-export function Icon({ name, size = 18, className, style, strokeWidth = 1.8 }: { name: IconName; size?: number; className?: string; style?: React.CSSProperties; strokeWidth?: number }) {
-  const hasTenLabel = name === 'rewind10' || name === 'forward10'
+export function Icon({ name, size = 18, className, style, seekSeconds = 10, strokeWidth = 1.8 }: { name: IconName; seekSeconds?: number; size?: number; className?: string; style?: React.CSSProperties; strokeWidth?: number }) {
+  const hasSeekLabel = name === 'rewind10' || name === 'forward10'
   return (
     <svg
       width={size}
@@ -103,7 +103,7 @@ export function Icon({ name, size = 18, className, style, strokeWidth = 1.8 }: {
       aria-hidden
     >
       <path d={paths[name]} />
-      {hasTenLabel && (
+      {hasSeekLabel && (
         <text
           x="11.45"
           y="11.55"
@@ -115,7 +115,7 @@ export function Icon({ name, size = 18, className, style, strokeWidth = 1.8 }: {
           fontSize="7.2"
           fontWeight="650"
         >
-          10
+          {seekSeconds}
         </text>
       )}
     </svg>

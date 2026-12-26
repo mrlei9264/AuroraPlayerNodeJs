@@ -1,11 +1,9 @@
 import { colorThemeAt, type ColorThemeId } from '../../shared/colorThemes'
-import type { AppSettingsData } from '../../main/system/settings-types'
 
 export interface Theme {
   id: ColorThemeId
   accentIndex: number
   isDark: boolean
-  variant: AppSettingsData['themeStyle']
   colors: {
     bg0: string
     bg1: string
@@ -28,23 +26,20 @@ export interface Theme {
     warning: string
     info: string
     overlay: string
-    neonCyan: string
     shadow: string
   }
   radii: { sm: string; md: string; lg: string; xl: string; pill: string }
   motion: { fast: string; normal: string; slow: string }
-  effectsEnabled: boolean
-  richEffectsEnabled: boolean
 }
 
-export function buildTheme(accentIndex: number, variant: Theme['variant'] = 'classic'): Theme {
+export function buildTheme(accentIndex: number, override = ''): Theme {
   const definition = colorThemeAt(accentIndex)
   const base = definition.palette
+  const accent = override || definition.start
   const theme: Theme = {
     id: definition.id,
     accentIndex: definition.index,
     isDark: !definition.isLight,
-    variant,
     colors: {
       ...base,
       fg1: `color-mix(in srgb, ${base.fg1} 90%, ${base.fg0})`,
@@ -57,27 +52,24 @@ export function buildTheme(accentIndex: number, variant: Theme['variant'] = 'cla
       borderStrong: `${base.fg0}42`,
       overlay: `${definition.windowBackground}d1`,
       shadow: 'rgba(0,0,0,0.36)',
-      accentStart: definition.start,
+      accentStart: accent,
       accentEnd: definition.end,
-      accent: definition.start,
-      accentSoft: `${definition.start}1f`,
+      accent: accent,
+      accentSoft: `${accent}1f`,
       danger: '#e49b98',
       success: '#a3c4ad',
       warning: '#d7bc8d',
       info: '#9bbfd9',
-      neonCyan: definition.start
     },
     radii: { sm: '6px', md: '10px', lg: '16px', xl: '24px', pill: '999px' },
-    motion: { fast: '120ms', normal: '240ms', slow: '420ms' },
-    effectsEnabled: true,
-    richEffectsEnabled: true
+    motion: { fast: '160ms', normal: '200ms', slow: '400ms' }
   }
   return theme
 }
 
 export function injectThemeVars(theme: Theme): void {
   const root = document.documentElement
-  root.dataset.colorTheme = theme.variant
+  root.dataset.colorTheme = 'classic'
   root.dataset.accentTheme = theme.id
   const c = theme.colors
   const set = (k: string, v: string) => root.style.setProperty(k, v)
@@ -101,7 +93,6 @@ export function injectThemeVars(theme: Theme): void {
   set('--success', c.success)
   set('--warning', c.warning)
   set('--info', c.info)
-  set('--neon-cyan', c.neonCyan)
   set('--shadow', c.shadow)
   set('--overlay', c.overlay)
   set('--r-sm', theme.radii.sm)

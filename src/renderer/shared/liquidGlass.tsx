@@ -1,3 +1,4 @@
+import { useVisualQuality } from '../core/visualQuality'
 import { useEffect, useRef } from 'react'
 import type { GlassSceneController } from '@glass-sdk/liquid-glass/dom'
 import { useRuntime } from '../core/runtime'
@@ -6,14 +7,14 @@ const solidMaterial = '(prefers-reduced-transparency: reduce), (forced-colors: a
 const surfaceSelector = '[data-liquid-surface]'
 const sceneSelector = '[data-liquid-scene]'
 const glassMarkerSelector = surfaceSelector + ', ' + sceneSelector
-const maxSceneSurfaces = 24
-type GlassGpu = { requestAdapter(): Promise<unknown> }
+const maxSceneSurfaces = 10
+type GlassGpu = { requestAdapter(): Promise<{ isFallbackAdapter?: boolean; info?: { isFallbackAdapter?: boolean } } | null> }
 type GlassNavigator = Navigator & { gpu?: GlassGpu }
 type CreateScene = typeof import('@glass-sdk/liquid-glass/dom')['createGlassScene']
 let adapterProbe: Promise<boolean> | undefined
 
 function hasGlassAdapter(gpu: GlassGpu) {
-  adapterProbe ??= gpu.requestAdapter().then(Boolean, () => false).then((available) => {
+  adapterProbe ??= gpu.requestAdapter().then(adapter => !!adapter && !adapter.isFallbackAdapter && !adapter.info?.isFallbackAdapter, () => false).then((available) => {
     if (!available) adapterProbe = undefined
     return available
   })
@@ -32,10 +33,12 @@ export function glassOverlayRoot() {
 
 /** Register decorative optical surfaces without changing the controls' DOM or hit areas. */
 export function useLiquidGlassScene<Scene extends HTMLElement, Content extends HTMLElement>(enabled = true) {
-  const { settings } = useRuntime()
+  const { settings, playerRoute } = useRuntime('settings', 'playerRoute')
   const sceneRef = useRef<Scene>(null)
   const contentRef = useRef<Content>(null)
-  const allowsGlass = enabled && settings != null && !settings.reduceTransparency
+  const quality = useVisualQuality()
+  const videoPlaying = !playerRoute.idle && playerRoute.kind === 'video'
+  const allowsGlass = enabled && !videoPlaying && quality !== 'saver' && settings != null && !settings.reduceTransparency
 
   useEffect(() => {
     const root = sceneRef.current
@@ -97,7 +100,7 @@ export function useLiquidGlassScene<Scene extends HTMLElement, Content extends H
           appearance: clear ? 'light' : 'dark',
           material: clear ? 'clear' : 'regular',
           radius: parseFloat(style.borderTopLeftRadius) || 0,
-          refraction: pane ? 43 : clear ? 76 : 54,
+          refraction: pane ? 32 : clear ? 58 : 42,
         }))
       }
     }
@@ -116,7 +119,7 @@ export function useLiquidGlassScene<Scene extends HTMLElement, Content extends H
     const update = async () => {
       const request = ++generation
       stop()
-      if (preference.matches) return
+      if (preference.matches || document.hidden) return
       try {
         const available = await hasGlassAdapter(gpu)
         if (!available || !active || request !== generation) return
@@ -132,9 +135,11 @@ export function useLiquidGlassScene<Scene extends HTMLElement, Content extends H
 
     void update()
     preference.addEventListener('change', update)
+    document.addEventListener('visibilitychange', update)
     return () => {
       active = false
       preference.removeEventListener('change', update)
+      document.removeEventListener('visibilitychange', update)
       stop()
     }
   }, [allowsGlass])
@@ -143,5 +148,7 @@ export function useLiquidGlassScene<Scene extends HTMLElement, Content extends H
 }
 
 export function LiquidGlass({ material = 'clear', pane = false }: { material?: 'clear' | 'regular'; pane?: boolean }) {
+  const quality = useVisualQuality()
+  if (quality === 'saver' || (quality === 'balanced' && pane)) return null
   return <span className={pane ? 'liquid-optics liquid-pane-optics' : 'liquid-optics'} data-liquid-surface={material} aria-hidden="true" />
 }

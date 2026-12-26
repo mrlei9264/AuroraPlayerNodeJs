@@ -1,3 +1,5 @@
+import { PageBackButton } from '../shared/pageBackButton'
+import { VirtualRows } from '../shared/virtualRows'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useRuntime } from '../core/runtime'
 import { EmptyState } from '../shared/ui'
@@ -21,7 +23,7 @@ type DownloadFilter = 'all' | 'running' | 'completed' | 'error'
 let lastDownloadFilter: DownloadFilter = 'all'
 
 export function DownloadsPage({ networkContext = false, onBack }: { networkContext?: boolean; onBack?: () => void } = {}) {
-  const { t, downloads, downloadOptions, updateDownloadOptions, pauseDownload, resumeDownload, removeDownload, retryDownload, openDownloadFolder, playDownloaded } = useRuntime()
+  const { t, toast, downloads, downloadOptions, updateDownloadOptions, pauseDownload, resumeDownload, removeDownload, retryDownload, openDownloadFolder, playDownloaded } = useRuntime('t', 'toast', 'downloads', 'downloadOptions', 'updateDownloadOptions', 'pauseDownload', 'resumeDownload', 'removeDownload', 'retryDownload', 'openDownloadFolder', 'playDownloaded')
   const [filter, setFilter] = useState(lastDownloadFilter)
   const [deleteTarget, setDeleteTarget] = useState<DownloadTask | null>(null)
   const [deleteLocalFile, setDeleteLocalFile] = useState(false)
@@ -33,15 +35,18 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
   const commitSpeedLimit = () => {
     const next = Math.max(0, Number(speedDraft) || 0)
     setSpeedDraft(String(next))
-    void updateDownloadOptions({ speedLimitMbps: next })
+    void updateDownloadOptions({ speedLimitMbps: next }).catch(error=>{
+      setSpeedDraft(String(downloadOptions.speedLimitMbps))
+      toast('error',String(error))
+    })
   }
 
   const tasks = useMemo(() => {
-    let list = [...downloads]
+    let list = downloads
     if (filter === 'running') list = list.filter((d) => d.status === 'running' || d.status === 'queued' || d.status === 'paused')
     if (filter === 'completed') list = list.filter((d) => d.status === 'completed')
     if (filter === 'error') list = list.filter((d) => d.status === 'error' || d.status === 'cancelled')
-    return list.sort((a, b) => b.createdAt - a.createdAt)
+    return list
   }, [downloads, filter])
 
   const requestDelete = (task: DownloadTask) => {
@@ -99,7 +104,7 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
                     aria-selected={downloadOptions.threadCount === count}
                     className={downloadOptions.threadCount === count ? 'selected' : ''}
                     key={count}
-                    onClick={() => { setThreadMenuOpen(false); void updateDownloadOptions({ threadCount: count }) }}
+                    onClick={() => { setThreadMenuOpen(false); void updateDownloadOptions({ threadCount: count }).catch(error=>toast('error',String(error))) }}
                   >
                     <span>{count}</span>{downloadOptions.threadCount === count && <Icon name="check" size={14} />}
                   </button>
@@ -113,7 +118,7 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
       {tasks.length === 0 ? (
         <EmptyState icon="download" title={t('noDownloads')} />
       ) : (
-        tasks.map((task) => {
+        <VirtualRows items={tasks} rowKey={task => task.id} height={86}>{task => {
           const st = STATUS_LABEL[task.status]
           const needsDownload = task.error === DOWNLOAD_FILE_NOT_IN_BACKUP
           const resumeLabel = t(needsDownload ? 'redownload' : 'resumeDownload')
@@ -181,7 +186,7 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
               </div>
             </div>
           )
-        })
+        }}</VirtualRows>
       )}
     </>
   )
@@ -211,9 +216,7 @@ export function DownloadsPage({ networkContext = false, onBack }: { networkConte
   return (
     <main className="network-page network-v2 network-download-page" aria-label={t('downloads')}>
       {onBack && <header className="network-v2-header">
-        <button type="button" className="page-back-button" aria-label={t('backToConnections')} data-tooltip={t('backToConnections')} onClick={onBack}>
-          <Icon name="chevronLeft" size={19} />
-        </button>
+        <PageBackButton label={t('backToConnections')} onBack={onBack}/>
       </header>}
       <section className="network-download-shell liquid-surface"><LiquidGlass pane />{content}</section>
       {deleteDialog}

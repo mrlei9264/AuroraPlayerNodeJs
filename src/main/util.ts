@@ -2,7 +2,6 @@ import { deflateSync } from 'zlib'
 import path from 'path'
 import crypto from 'crypto'
 import fs from 'fs'
-import { getApplicationRoot } from './system/dataPaths'
 
 let seq = 0
 export function nextId(): number {
@@ -254,79 +253,7 @@ export function encodePng(width: number, height: number, pixel: (x: number, y: n
   ])
 }
 
-export interface AppIconOption {
-  value: string
-  label: string
-  dataUrl: string
-}
-
-let profileIconDirectory: string | null = null
-
-export function setProfileIconDirectory(directory: string | null): void {
-  profileIconDirectory = directory
-}
-
-function appIconDirectories(): string[] {
-  const external = path.join(getApplicationRoot(), 'icon')
-  return [
-    ...(profileIconDirectory ? [profileIconDirectory, external] : [external]),
-    path.join(__dirname, '..', 'src', 'renderer', 'assets', 'icon'),
-    path.join(__dirname, '..', 'dist', 'renderer', 'assets', 'icon'),
-    path.join(__dirname, '..', 'dist', 'renderer')
-  ]
-}
-
-export function appIconDirectory(): string {
-  return appIconDirectories()[0]
-}
-
-function imageMime(fileName: string): string | null {
-  const ext = path.extname(fileName).toLowerCase()
-  if (ext === '.png') return 'image/png'
-  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
-  if (ext === '.webp') return 'image/webp'
-  if (ext === '.ico') return 'image/x-icon'
-  return null
-}
-
-export function listAppIcons(): AppIconOption[] {
-  const seen = new Set<string>()
-  const result: AppIconOption[] = []
-  for (const directory of appIconDirectories()) {
-    let files: string[] = []
-    try {
-      files = fs.readdirSync(directory, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && imageMime(entry.name))
-        .map((entry) => entry.name)
-    } catch {
-      continue
-    }
-    for (const fileName of files.sort((a, b) => a.localeCompare(b))) {
-      const value = path.basename(fileName)
-      const key = value.toLowerCase()
-      if (seen.has(key)) continue
-      try {
-        const buffer = fs.readFileSync(path.join(directory, fileName))
-        const mime = imageMime(fileName)
-        if (!mime) continue
-        seen.add(key)
-        result.push({ value, label: value, dataUrl: `data:${mime};base64,${buffer.toString('base64')}` })
-      } catch {
-        // Ignore unreadable files and keep the remaining previews available.
-      }
-    }
-  }
-  return result
-}
-
-export function appIconPath(preferredName?: string): string | null {
-  const preferred = preferredName ? path.basename(preferredName) : null
-  if (preferred) {
-    for (const directory of appIconDirectories()) {
-      const candidate = path.join(directory, preferred)
-      if (fs.existsSync(candidate) && imageMime(candidate)) return candidate
-    }
-  }
+function appIconPath(): string | null {
   const source = path.join(__dirname, '..', 'src', 'renderer', 'assets', 'icon', 'app_icon.png')
   const built = path.join(__dirname, '..', 'dist', 'renderer', 'app_icon.png')
   const candidates = process.env.AURORA_DEV_URL
@@ -335,8 +262,8 @@ export function appIconPath(preferredName?: string): string | null {
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? null
 }
 
-export function makeAppIcon(size = 256, preferredName?: string): Buffer {
-  const source = appIconPath(preferredName)
+export function makeAppIcon(size = 256): Buffer {
+  const source = appIconPath()
   if (source) return fs.readFileSync(source)
   return makeGeneratedAppIcon(size)
 }

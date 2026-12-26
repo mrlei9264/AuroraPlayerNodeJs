@@ -41,8 +41,6 @@
 }
 
 /* One glass sheet per major surface. Inner rows use tint, never more blur. */
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .nav-list,
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .home-playback-status,
 :root[data-color-theme='classic'] :is(
   .settings-category-panel, .settings-detail-panel,
   .network-protocol-rail, .network-config-form-v2,
@@ -55,23 +53,16 @@
   backdrop-filter: var(--tahoe-blur);
 }
 :root[data-color-theme='classic'] :is(
-  .network-link-card, .network-option-v2, .settings-toggle-card,
+  .network-link-card, .network-option-v2,
   .settings-data-root, .dl-row, .network-download-row, .download-delete-local-option
 ) { background: var(--tahoe-panel-fill); border-color: var(--tahoe-edge-soft); backdrop-filter: none; }
 :root[data-color-theme='classic'] .network-link-card:hover { border-color: var(--tahoe-edge-active); }
 :root[data-color-theme='classic'] .settings-row { background-color: transparent; border-color: var(--tahoe-edge-soft); }
-
-/* The existing circular rail stays airy rather than resembling raised buttons. */
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .nav-items .nav-item { color: var(--fg1); background: transparent; border-color: transparent; }
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .nav-items .nav-item:hover { color: inherit; background: transparent; border-color: transparent; box-shadow: none; }
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .nav-items .nav-item.active { color: var(--accent); background: var(--accent-soft); border-color: var(--tahoe-edge); }
 :root[data-color-theme='classic'] :is(.nav-active-motion, .settings-category-active-motion, .network-protocol-active-motion) {
   background: var(--tahoe-glass-control);
   border-color: var(--tahoe-edge);
   box-shadow: var(--tahoe-edge-light) !important;
 }
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .home-playback-toggle { color: var(--accent); background: var(--tahoe-glass-control); }
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .home-playback-toggle:disabled { color: var(--fg3); background: transparent; }
 :root[data-color-theme='classic'] .settings-category.active svg { color: var(--accent); }
 
 /* Transparent controls use a fine rim; selected/primary actions retain contrast. */
@@ -97,10 +88,9 @@
   border-color: var(--tahoe-edge-soft);
   backdrop-filter: none;
 }
-:root[data-color-theme='classic'] :is(.library-query-field):focus-within { border-color: var(--accent); }
 :root[data-color-theme='classic'] .library-workspace .library-view-toggle button.active,
 :root[data-color-theme='classic'] .library-workspace .library-action.primary,
-:root[data-color-theme='classic'] :is(.settings-button-primary, .btn-primary, .cinema-resume, .network-primary-action, .network-save-button-v2, .network-save-button, .network-add-fab, .media-details-play) {
+:root[data-color-theme='classic'] :is(.settings-button-primary, .btn-primary, .network-primary-action, .network-save-button-v2, .network-save-button, .network-add-fab, .media-details-play) {
   color: var(--bg0);
   background: var(--accent-gradient);
   border-color: color-mix(in srgb, var(--accent-end) 60%, transparent);
@@ -109,10 +99,7 @@
 :root[data-color-theme='classic'] .btn-danger { color: var(--danger); background: transparent; border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
 :root[data-color-theme='classic'] .btn-danger:hover { background: color-mix(in srgb, var(--danger) 8%, transparent); }
 :root[data-color-theme='classic'] .btn-ghost { background: transparent; border-color: transparent; }
-:root[data-color-theme='classic'] :is(.nav-mark, .nav-icon, .cinema-resume, .library-audio-mark, .audio-control-icon, .audio-play-control, .audio-transport-controls) { filter: none; }
-:root[data-color-theme='classic'] .settings-switch { background: #adbed24d; border-color: var(--tahoe-edge-soft); }
-:root[data-color-theme='classic'] .settings-switch.on { background: var(--accent); }
-:root[data-color-theme='classic'] .settings-switch span { background: #fff; }
+:root[data-color-theme='classic'] :is(.nav-mark, .nav-icon, .library-audio-mark, .audio-control-icon, .audio-play-control, .audio-transport-controls) { filter: none; }
 :root[data-color-theme='classic'] .settings-segmented { background: #d5e3f040; border-color: var(--tahoe-edge-soft); }
 :root[data-color-theme='classic'] .settings-segmented button.active { color: var(--fg0); background: var(--tahoe-glass-control); }
 .settings-font-select-trigger:disabled { opacity: .55; cursor: not-allowed; }
@@ -121,8 +108,8 @@
 :root[data-color-theme='classic'] .media-details-page { --library-text: var(--fg0); --library-muted: var(--fg2); --library-dim: var(--fg3); --library-bg: transparent; }
 :root[data-color-theme='classic'] :is(.media-details-kicker span, .media-details-badges span, .media-details-spec, .media-details-track-group span, .media-details-locate) { color: var(--fg1); background: var(--tahoe-panel-fill); border-color: var(--tahoe-edge-soft); }
 :root[data-color-theme='classic'] .media-details-file-grid button:not(:disabled) { color: var(--accent); }
-:root[data-color-theme='classic'] .media-details-backdrop { opacity: .1; }
-:root[data-color-theme='classic'] :is(.cinema-card-image, .media-details-art) { border-color: var(--tahoe-edge-soft); }
+:root[data-color-theme='classic'] .media-details-backdrop { opacity: .22; }
+:root[data-color-theme='classic'] .media-details-art { border-color: var(--tahoe-edge-soft); }
 :root[data-color-theme='classic'] .dialog-overlay { background: var(--overlay); backdrop-filter: blur(5px) saturate(110%); }
 :root[data-color-theme='classic'] :is(
   .theme-settings-popover, .floating-menu-layer.library-popover, .settings-font-menu,
@@ -139,14 +126,6 @@
 :root[data-color-theme='classic'] .startup-atmosphere { background: radial-gradient(ellipse at 50% 48%, #bedbff38, transparent 65%); }
 :root[data-color-theme='classic'] .startup-wordmark span { color: var(--fg2); }
 
-:root[data-color-theme='classic'] .home-shell .cinema-mini-player {
-  color: var(--fg1);
-  background: var(--tahoe-glass-media);
-  border-color: var(--tahoe-edge);
-  box-shadow: var(--tahoe-edge-light) !important;
-  backdrop-filter: var(--tahoe-blur);
-  text-shadow: none;
-}
 :root[data-color-theme='classic'] .cinematic-console { border-radius: var(--r-xl); }
 :root[data-color-theme='classic'] .cinematic-window-control.close:hover { color: var(--danger); }
 :root[data-color-theme='classic'] .cinematic-player .vp-error { --fg0: #fff; --fg1: #ddd; }
@@ -155,40 +134,6 @@
 :root[data-color-theme='classic'] .audio-ambient::after { background: none; }
 :root[data-color-theme='classic'] .audio-transport-controls { background: var(--tahoe-glass); border-color: var(--tahoe-edge); box-shadow: var(--tahoe-edge-light) !important; backdrop-filter: var(--tahoe-blur); border-radius: var(--r-pill); opacity: 1; }
 
-/* All fill tokens become solid together; nested controls keep the same geometry. */
-:root[data-color-theme='classic'].reduce-transparency {
-  --tahoe-glass: #f5f9fe;
-  --tahoe-glass-raised: #fbfdff;
-  --tahoe-glass-control: #f1f6fc;
-  --tahoe-glass-media: #f5f9fe;
-  --tahoe-panel-fill: #f5f9fe;
-  --tahoe-control-fill: #f1f6fc;
-  --tahoe-edge: #cbdceb;
-  --tahoe-blur: none;
-}
-:root[data-color-theme='classic'].reduce-transparency .shell.home-shell .sidebar { background-color: transparent !important; }
-@media (prefers-reduced-transparency: reduce) {
-  :root[data-color-theme='classic'] {
-    --tahoe-glass: #f5f9fe;
-    --tahoe-glass-raised: #fbfdff;
-    --tahoe-glass-control: #f1f6fc;
-    --tahoe-glass-media: #f5f9fe;
-    --tahoe-panel-fill: #f5f9fe;
-    --tahoe-control-fill: #f1f6fc;
-    --tahoe-edge: #cbdceb;
-    --tahoe-blur: none;
-  }
-}
-@supports not (backdrop-filter: blur(1px)) {
-  :root[data-color-theme='classic'] {
-    --tahoe-glass: #f5f9fe;
-    --tahoe-glass-raised: #fbfdff;
-    --tahoe-glass-control: #f1f6fc;
-    --tahoe-glass-media: #f5f9fe;
-    --tahoe-panel-fill: #f5f9fe;
-    --tahoe-control-fill: #f1f6fc;
-  }
-}
 :root.reduce-motion .theme-settings-button { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .theme-settings-button { transition: none; }

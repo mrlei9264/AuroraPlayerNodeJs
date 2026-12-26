@@ -77,6 +77,7 @@ export async function collectPortableData(db: Db, options: { downloadRoot: strin
     downloadTargets.set(key, target)
     downloadPayloads.add(key)
     downloadPayloads.add(localPathKey(original + '.part'))
+    downloadPayloads.add(localPathKey(original + '.' + task.id + '.part'))
     task.local_path = target
     task.bytes_done = 0
     task.speed_bps = 0
@@ -285,7 +286,7 @@ export function parsePortableData(value: unknown, downloadRecordsOnly = false): 
   for (const task of downloads) {
     if (task.source_id === null || !task.remote_path || !safeTarget(task.local_path) || !task.local_path.startsWith('downloads/')
       || !['queued', 'running', 'paused', 'completed', 'cancelled', 'error'].includes(task.status)
-      || (downloadRecordsOnly && (targets.has(task.local_path.toLowerCase()) || targets.has((task.local_path + '.part').toLowerCase())))
+      || (downloadRecordsOnly && (targets.has(task.local_path.toLowerCase()) || targets.has((task.local_path + '.part').toLowerCase()) || targets.has((task.local_path + '.' + task.id + '.part').toLowerCase())))
       || (!downloadRecordsOnly && task.status === 'completed' && !targets.has(task.local_path.toLowerCase()))
       || (!downloadRecordsOnly && task.bytes_done > 0 && task.status !== 'completed' && task.error !== missingDownload && !targets.has((task.local_path + '.part').toLowerCase()))
       || !validSegments(task.segments_json, task.bytes_total)) throw new Error('Invalid download record')

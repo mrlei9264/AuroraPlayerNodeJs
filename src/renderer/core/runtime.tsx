@@ -1,3 +1,5 @@
+import { captureVideoCover } from './captureVideoCover'
+import { createSelectorStore } from './selectorStore'
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { I, E } from '../../shared/channels'
 import { INTERFACE_PREFERENCE_KEYS, type ConfigurationExportResult, type ConfigurationImportChoice, type ConfigurationImportResult, type InterfacePreferences } from '../../shared/configuration'
@@ -5,12 +7,10 @@ import type {
   MediaItem,
   MediaKind,
   LocalImportResult,
-  QueueEntry,
   Playlist,
   RemoteSource,
   RemoteSourceInput,
   RemoteEntry,
-  ManagedFolder,
   DownloadTask,
   DownloadOptions,
   ProbeProgress,
@@ -27,7 +27,6 @@ import type {
   NotificationRecord
 } from '../../shared/types'
 import { classifyFile, displayMediaTitle, isNetworkBlurayMedia } from '../../shared/types'
-import { coverFrameLimit, videoCoverCrop, videoCoverSize, videoCoverTime } from '../../shared/videoCover'
 import type { AppSettingsData } from '../../main/system/settings-types'
 import { initMediaBase, PlayerEngine } from './player'
 import { makeT, playbackErrorKey, type TKey } from './i18n'
@@ -131,15 +130,13 @@ export interface AppInfo {
 }
 
 interface RuntimeState {
+  playerRoute: Pick<SessionState, 'idle' | 'kind'>
   booted: boolean
   settings: AppSettingsData
-  appIconUrl: string | null
   appInfo: AppInfo | null
   library: MediaItem[]
-  queue: QueueEntry[]
   playlists: Playlist[]
   sources: RemoteSource[]
-  folders: ManagedFolder[]
   downloads: DownloadTask[]
   downloadOptions: DownloadOptions
   probe: ProbeProgress
@@ -181,7 +178,6 @@ interface RuntimeApi {
   preparingPlayback: PlaybackPreparation | null
   playerScreenShown: (preparation: PlaybackPreparation) => void
   playRemoteEntry: (sourceId: number, entry: Pick<RemoteEntry, 'name' | 'size'> & { path: string }, disc?: 'iso' | 'bdmv') => Promise<void>
-  playQueueEntry: (position: number) => Promise<void>
   retryPlayback: () => Promise<void>
   playNext: () => Promise<void>
   playPrevious: () => Promise<void>
@@ -199,25 +195,20 @@ interface RuntimeApi {
   selectVideoTrack: (i: number) => void
   selectAudioTrack: (i: number) => void
   selectSubtitleTrack: (i: number) => void
-  enqueue: (ids: number[]) => Promise<void>
-  takeFromQueue: (index: number) => Promise<void>
-  removeFromQueue: (index: number) => Promise<void>
-  moveQueue: (from: number, to: number) => Promise<void>
-  clearQueue: () => Promise<void>
   addMediaDialog: () => Promise<void>
   addFolderDialog: () => Promise<void>
   addUrl: (url: string) => Promise<boolean>
-  addRemoteMedia: (sourceId: number, entries: { path: string; name: string; size: number }[], notify?: boolean) => Promise<void>
+  addRemoteMedia: (sourceId: number, entries: { path: string; name: string; size: number }[], notify?: boolean) => Promise<number>
   removeMedia: (selection: number[] | { missingLocal: Array<Pick<MediaItem, 'id' | 'url'>> }) => Promise<number>
   toggleFavorite: (id: number) => void
   setFavorites: (ids: number[], favorite: boolean) => Promise<void>
   relocate: (id: number) => Promise<boolean>
   autoMatch: () => Promise<void>
-  updateMeta: (id: number, fields: Partial<Pick<MediaItem, 'title' | 'artist' | 'album'>>) => void
-  createPlaylist: (name: string) => Promise<void>
+  updateMeta: (id: number, fields: Partial<Pick<MediaItem, 'title' | 'artist' | 'album'>>) => Promise<void>
+  createPlaylist: (name: string) => Promise<number>
   renamePlaylist: (id: number, name: string) => Promise<void>
   deletePlaylist: (id: number) => Promise<void>
-  addToPlaylist: (playlistId: number, ids: number[]) => Promise<void>
+  addToPlaylist: (playlistId: number, ids: number[]) => Promise<number>
   removePlaylistEntry: (playlistId: number, mediaId: number) => Promise<void>
   movePlaylistEntry: (playlistId: number, from: number, to: number) => Promise<void>
   saveSource: (input: RemoteSourceInput, id?: number) => Promise<boolean>
@@ -233,10 +224,6 @@ interface RuntimeApi {
   retryDownload: (id: number) => Promise<void>
   openDownloadFolder: (id: number) => Promise<void>
   playDownloaded: (id: number) => Promise<void>
-  addFolder: (path: string) => Promise<void>
-  removeFolder: (path: string) => Promise<void>
-  scanFolder: (path: string) => Promise<void>
-  scanAll: () => Promise<void>
   requestProbe: (ids: number[]) => Promise<void>
   cancelProbe: () => Promise<void>
   windowMinimize: () => void
@@ -251,8 +238,9 @@ interface RuntimeApi {
   loadLyrics: (mediaId: number, url: string, remote: boolean, sourceId?: number | null, remotePath?: string | null) => Promise<LyricsData | null>
 }
 
-const RuntimeContext = createContext<RuntimeState & RuntimeApi>(null as never)
-export const useRuntime = (): RuntimeState & RuntimeApi => useContext(RuntimeContext)
+const runtimeStore = createSelectorStore<RuntimeState & RuntimeApi>()
+const RuntimeContext = runtimeStore.Context
+export const useRuntime = runtimeStore.useSlice
 const CoverStagesContext = createContext<ProbeProgress['covers']>({})
 export const useCoverGenerationStage = (mediaId: number) => useContext(CoverStagesContext)[mediaId]
 
@@ -262,7 +250,6 @@ type LibraryRuntimeValue = Pick<RuntimeState, 'settings' | 'library'> &
     | 'play'
     | 'addMediaDialog'
     | 'addFolderDialog'
-    | 'enqueue'
     | 'toggleFavorite'
     | 'setFavorites'
     | 'removeMedia'
@@ -297,13 +284,10 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   }, [])
   const settingsRef = useRef(settings)
   useLayoutEffect(() => { settingsRef.current = settings }, [settings])
-  const [appIconUrl, setAppIconUrl] = useState<string | null>(null)
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const [library, setLibrary] = useState<MediaItem[]>([])
-  const [queue, setQueue] = useState<QueueEntry[]>([])
   const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [sources, setSources] = useState<RemoteSource[]>([])
-  const [folders, setFolders] = useState<ManagedFolder[]>([])
   const [downloads, setDownloads] = useState<DownloadTask[]>([])
   const [downloadOptions, setDownloadOptions] = useState<DownloadOptions>({ threadCount: 4, speedLimitMbps: 0 })
   const [probe, setProbe] = useState<ProbeProgress>({ covers: {} })
@@ -345,14 +329,15 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   const activePlayRequest = useRef<{ preparation: PlaybackPreparation | null; show?: (shown: boolean) => void } | null>(null)
   const navRef = useRef(nav)
   const sessionRef = useRef(session)
+  const mediaIndex = useMemo(() => new Map(library.map(item=>[item.id,item])), [library])
+  const indexRef = useRef(mediaIndex)
+  indexRef.current = mediaIndex
   const libraryRef = useRef(library)
-  const queueRef = useRef(queue)
   const lastPlayListRef = useRef<number[]>([])
   const volumeRef = useRef(session.volume)
   const volumePersistTimerRef = useRef(0)
   sessionRef.current = session
   libraryRef.current = library
-  queueRef.current = queue
 
   const engineRef = useRef<PlayerEngine | null>(null)
   if (!engineRef.current) {
@@ -360,6 +345,9 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   }
   const rendererCaptures = useRef(new Map<string, AbortController>())
   const engine = engineRef.current
+  useLayoutEffect(() => {
+    engine.setTrackPreferences(settings?.audioLanguage ?? '', settings?.autoSubtitles ?? false)
+  }, [engine, settings?.audioLanguage, settings?.autoSubtitles])
   useEffect(() => {
     engine.mount()
     const captures = rendererCaptures.current
@@ -372,26 +360,13 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
 
   const t = useMemo(() => (settings ? makeT(settings.language) : makeT('en')), [settings?.language])
   const theme = useMemo(
-    () => buildTheme(settings?.accentIndex ?? 0, 'classic'),
-    [settings?.accentIndex]
+    () => buildTheme(settings?.accentIndex ?? 0, settings?.accentOverride),
+    [settings?.accentIndex, settings?.accentOverride]
   )
 
   useLayoutEffect(() => {
     injectThemeVars(theme)
   }, [theme])
-
-  useEffect(() => {
-    if (!settings) return
-    let active = true
-    void p<Array<{ value: string; dataUrl: string }>>(I.appIconsList).then((icons) => {
-      if (!active) return
-      const selected = icons.find((icon) => icon.value === settings.appIcon) ?? icons[0]
-      setAppIconUrl(selected?.dataUrl ?? null)
-    }).catch(() => {
-      if (active) setAppIconUrl(null)
-    })
-    return () => { active = false }
-  }, [settings?.appIcon])
 
   const dismissToast = useCallback((id: number) => {
     const timer = toastTimersRef.current.get(id)
@@ -580,7 +555,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       const openingPlayer = navigateToPlayer && previous.section !== 'player'
       const item = typeof target === 'function'
         ? undefined
-        : libraryRef.current.find((entry) => entry.id === target.mediaIds[target.index])
+        : indexRef.current.get(target.mediaIds[target.index])
       const preparation: PlaybackPreparation | null = navigateToPlayer || previous.section === 'player'
         ? {
             kind: item?.isAudio ? 'audio' : 'video',
@@ -647,15 +622,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     [playRequest]
   )
 
-  const playQueueEntry = useCallback(
-    async (position: number) => {
-      const ids = queue.map((q) => q.mediaId)
-      if (position < 0 || position >= ids.length) return
-      await playRequest({ mediaIds: ids, index: position, action: 'play' })
-    },
-    [queue, playRequest]
-  )
-
   const retryPlayback = useCallback(
     async () => {
       const mediaId = session.mediaId
@@ -669,13 +635,12 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     async (action: 'previous' | 'next' | 'naturalEnd') => {
       const current = sessionRef.current.mediaId
       if (current == null) return
-      const libraryMap = new Map(libraryRef.current.map((item) => [item.id, item]))
+      const libraryMap = indexRef.current
       const usable = (id: number) => {
         const item = libraryMap.get(id)
         return item != null && !item.isImage && item.sourceAvailable
       }
-      const queueIds = queueRef.current.map((entry) => entry.mediaId).filter(usable)
-      let ids = queueIds.includes(current) ? queueIds : lastPlayListRef.current.filter(usable)
+      let ids = lastPlayListRef.current.filter(usable)
       if (!ids.includes(current)) {
         if (action === 'naturalEnd') return
         const audio = sessionRef.current.kind === 'audio'
@@ -814,45 +779,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     [engine]
   )
 
-  const enqueue = useCallback(
-    async (ids: number[]) => {
-      if (!ids.length) return
-      const snap = await p<QueueEntry[]>(I.queueEnqueue, ids)
-      setQueue(snap)
-      toast('info', t('queueAddedNotification', { count: ids.length }))
-    },
-    [t, toast]
-  )
-
-  const takeFromQueue = useCallback(
-    async (index: number) => {
-      const snap = await p<QueueEntry[]>(I.queueTake, index)
-      setQueue(snap)
-    },
-    []
-  )
-
-  const removeFromQueue = useCallback(
-    async (index: number) => {
-      const snap = await p<QueueEntry[]>(I.queueRemove, index)
-      setQueue(snap)
-    },
-    []
-  )
-
-  const moveQueue = useCallback(
-    async (from: number, to: number) => {
-      const snap = await p<QueueEntry[]>(I.queueMove, from, to)
-      setQueue(snap)
-    },
-    []
-  )
-
-  const clearQueue = useCallback(async () => {
-    const snap = await p<QueueEntry[]>(I.queueClear)
-    setQueue(snap)
-  }, [])
-
   const addMediaDialog = useCallback(async () => {
     const paths = await p<string[]>(I.dialogsOpenMedia)
     if (paths.length) {
@@ -885,12 +811,13 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   const addRemoteMedia = useCallback(
     async (sourceId: number, entries: { path: string; name: string; size: number }[], notify = true) => {
       const source = sources.find((s) => s.id === sourceId)
-      if (!source || !entries.length) return
-      await p<number>(
+      if (!source || !entries.length) return 0
+      const count = await p<number>(
         I.libraryAddRemote,
         entries.map((e) => ({ sourceId, sourceName: source.name, protocol: source.protocol, path: e.path, name: e.name, size: e.size }))
       )
-      if (notify) toast('success', t('remoteMediaAddedNotification', { count: entries.length, source: source.name }), { title: t('notificationImportTitle') })
+      if (notify) toast('success', t('remoteMediaAddedNotification', { count, source: source.name }), { title: t('notificationImportTitle') })
+      return count
     },
     [sources, t, toast]
   )
@@ -957,39 +884,32 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     toast(matched > 0 ? 'success' : 'info', t(matched > 0 ? 'autoMatchCompletedNotification' : 'autoMatchEmptyNotification', { count: matched }))
   }, [t, toast])
 
-  const updateMeta = useCallback((id: number, fields: Partial<Pick<MediaItem, 'title' | 'artist' | 'album'>>) => {
-    void p(I.libraryUpdateMeta, id, fields)
-    setLibrary((prev) => prev.map((i) => (i.id === id ? { ...i, ...fields } : i)))
+  const updateMeta = useCallback(async (id: number, fields: Partial<Pick<MediaItem, 'title' | 'artist' | 'album'>>) => {
+    await p(I.libraryUpdateMeta, id, fields)
   }, [])
 
   const createPlaylist = useCallback(async (name: string) => {
-    await p(I.playlistCreate, name)
-    await refreshPlaylists()
+    return p<number>(I.playlistCreate, name)
   }, [])
 
   const renamePlaylist = useCallback(async (id: number, name: string) => {
     await p(I.playlistRename, id, name)
-    await refreshPlaylists()
   }, [])
 
   const deletePlaylist = useCallback(async (id: number) => {
     await p(I.playlistRemove, id)
-    await refreshPlaylists()
   }, [])
 
   const addToPlaylist = useCallback(async (playlistId: number, ids: number[]) => {
-    await p(I.playlistAddMedia, playlistId, ids)
-    await refreshPlaylists()
+    return p<number>(I.playlistAddMedia, playlistId, ids)
   }, [])
 
   const removePlaylistEntry = useCallback(async (playlistId: number, mediaId: number) => {
     await p(I.playlistRemoveEntry, playlistId, mediaId)
-    await refreshPlaylists()
   }, [])
 
   const movePlaylistEntry = useCallback(async (playlistId: number, from: number, to: number) => {
     await p(I.playlistMoveEntry, playlistId, from, to)
-    await refreshPlaylists()
   }, [])
 
   const saveSource = useCallback(
@@ -1029,9 +949,11 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
 
   const startDownload = useCallback(
     async (sourceId: number, remotePath: string, relativePath?: string, notify = true) => {
-      const ok = await p<boolean>(I.downloadStart, sourceId, remotePath, relativePath)
+      const status = await p<'added'|'failed'|'duplicate'>(I.downloadEnqueue, sourceId, remotePath, relativePath)
+      const ok = status === 'added'
+      if (status === 'duplicate') { if (notify) toast('info',t('duplicateDownload')); return }
       if (ok && notify) toast('info', t('downloadQueuedNotification', { name: remotePath.split('/').filter(Boolean).pop() ?? remotePath }), { title: t('notificationDownloadTitle') })
-      await refreshDownloads()
+      if (!ok) toast('error', t('sourceUnavailable'))
     },
     [t, toast]
   )
@@ -1042,27 +964,22 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
 
   const cancelDownload = useCallback(async (id: number) => {
     await p(I.downloadCancel, id)
-    await refreshDownloads()
   }, [])
 
   const pauseDownload = useCallback(async (id: number) => {
     await p(I.downloadPause, id)
-    await refreshDownloads()
   }, [])
 
   const resumeDownload = useCallback(async (id: number) => {
     await p(I.downloadResume, id)
-    await refreshDownloads()
   }, [])
 
   const removeDownload = useCallback(async (id: number, deleteLocalFile: boolean) => {
     await p(I.downloadRemove, id, deleteLocalFile)
-    await refreshDownloads()
   }, [])
 
   const retryDownload = useCallback(async (id: number) => {
     await p(I.downloadRetry, id)
-    await refreshDownloads()
   }, [])
 
   const openDownloadFolder = useCallback(async (id: number) => {
@@ -1081,24 +998,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       label: 'buffering'
     }, 'playbackMissing')
   }, [downloads, playRequest])
-
-  const addFolder = useCallback(async (path: string) => {
-    await p(I.folderAdd, path)
-    await refreshFolders()
-  }, [])
-
-  const removeFolder = useCallback(async (path: string) => {
-    await p(I.folderRemove, path)
-    await refreshFolders()
-  }, [])
-
-  const scanFolder = useCallback(async (path: string) => {
-    await p(I.folderScan, path)
-  }, [])
-
-  const scanAll = useCallback(async () => {
-    await p(I.folderScanAll)
-  }, [])
 
   const requestProbe = useCallback(async (ids: number[]) => {
     if (!ids.length) return
@@ -1173,11 +1072,9 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       if (!mounted) return
       setLibrary(lib)
       applySettingsSnapshot(s)
-      const [q, pl, src, fld, dls, dlOptions, prb, info, wst, notifications] = await Promise.all([
-        p<QueueEntry[]>(I.queueGet),
+      const [pl, src, dls, dlOptions, prb, info, wst, notifications] = await Promise.all([
         p<Playlist[]>(I.playlistsGet),
         p<RemoteSource[]>(I.sourcesList),
-        p<ManagedFolder[]>(I.foldersList),
         p<DownloadTask[]>(I.downloadsList),
         p<DownloadOptions>(I.downloadOptionsGet),
         p<ProbeProgress>(I.probeGet),
@@ -1186,10 +1083,8 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
         p<NotificationRecord[]>(I.notificationsList)
       ])
       if (!mounted) return
-      setQueue(q)
       setPlaylists(pl)
       setSources(src)
-      setFolders(fld)
       setDownloads(dls)
       setDownloadOptions(dlOptions)
       if (!receivedProbeProgress.current) setProbe(prb)
@@ -1286,11 +1181,21 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     const unsubs: (() => void)[] = []
     unsubs.push(window.aurora.on(E.settingsChanged, applySettingsSnapshot))
     unsubs.push(window.aurora.on<DownloadOptions>(E.downloadOptionsChanged, setDownloadOptions))
+    unsubs.push(window.aurora.on(E.libraryDelta, ({ items = [], removed = [] }: { items?: MediaItem[]; removed?: number[] }) => {
+      setLibrary(current => {
+        const updates = new Map(items.map(item => [item.id, item]))
+        const deleted = new Set(removed)
+        const next = current.filter(item => !deleted.has(item.id)).map(item => {
+          const update = updates.get(item.id)
+          updates.delete(item.id)
+          return update ?? item
+        })
+        return updates.size ? [...updates.values(), ...next] : next
+      })
+    }))
     unsubs.push(window.aurora.on(E.libraryChanged, (items: MediaItem[]) => setLibrary(items)))
-    unsubs.push(window.aurora.on(E.queueChanged, (q: QueueEntry[]) => setQueue(q)))
     unsubs.push(window.aurora.on(E.playlistsChanged, (pl: Playlist[]) => setPlaylists(pl)))
     unsubs.push(window.aurora.on(E.sourcesChanged, (src: RemoteSource[]) => setSources(src)))
-    unsubs.push(window.aurora.on(E.foldersChanged, (fld: ManagedFolder[]) => setFolders(fld)))
     unsubs.push(window.aurora.on(E.folderScanProgress, (prg: { folder: string; phase: string; found: number }) => {
       if (prg.phase === 'done') toast('success', t('libraryScanCompletedNotification'))
     }))
@@ -1311,11 +1216,16 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     unsubs.push(window.aurora.on(E.probeFrameCanceled, ({ token }: { token: string }) => {
       rendererCaptures.current.get(token)?.abort()
     }))
-    unsubs.push(window.aurora.on(E.downloadsChanged, (dls: DownloadTask[]) => {
-      setDownloads(dls)
-      const done = dls.find((d) => d.status === 'completed')
-      if (done) void 0
-    }))
+    unsubs.push(window.aurora.on(E.downloadsChanged, (dls: DownloadTask[]) => setDownloads(dls)))
+    unsubs.push(window.aurora.on(E.downloadsDelta, (changed: DownloadTask[]) => setDownloads(previous => {
+      const updates = new Map(changed.map(task => [task.id, task]))
+      const rows = previous.map(task => {
+        const next = updates.get(task.id)
+        updates.delete(task.id)
+        return next ?? task
+      })
+      return updates.size ? [...Array.from(updates.values()).reverse(), ...rows] : rows
+    })))
     unsubs.push(window.aurora.on(E.notify, (n: { kind: string; title: string; message?: string }) => {
       const kind: ToastItem['kind'] = n.kind === 'error' ? 'error' : n.kind === 'success' ? 'success' : 'info'
       toast(kind, n.message ?? '', { title: n.title })
@@ -1336,19 +1246,10 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     return () => unsubs.forEach((u) => u())
   }, [toast, t, togglePlayPause, playNext, playPrevious, applySettingsSnapshot])
 
-  const refreshPlaylists = useCallback(async () => {
-    setPlaylists(await p<Playlist[]>(I.playlistsGet))
-  }, [])
   const refreshSources = useCallback(async () => {
     setSources(await p<RemoteSource[]>(I.sourcesList))
   }, [])
-  const refreshFolders = useCallback(async () => {
-    setFolders(await p<ManagedFolder[]>(I.foldersList))
-  }, [])
-  const refreshDownloads = useCallback(async () => {
-    setDownloads(await p<DownloadTask[]>(I.downloadsList))
-  }, [])
-
+  const playerRoute = useMemo(() => ({ idle: session.idle, kind: session.kind }), [session.idle, session.kind])
   const api: RuntimeApi = {
     nav,
     navigate,
@@ -1366,7 +1267,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     closeCtxMenu,
     closeDialog,
     play,
-    playQueueEntry,
     retryPlayback,
     playNext,
     playPrevious,
@@ -1384,11 +1284,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     selectVideoTrack,
     selectAudioTrack,
     selectSubtitleTrack,
-    enqueue,
-    takeFromQueue,
-    removeFromQueue,
-    moveQueue,
-    clearQueue,
     addMediaDialog,
     addFolderDialog,
     addUrl,
@@ -1421,10 +1316,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     playDownloaded,
     preparingPlayback,
     playerScreenShown,
-    addFolder,
-    removeFolder,
-    scanFolder,
-    scanAll,
     requestProbe,
     cancelProbe,
     patchSettings,
@@ -1445,14 +1336,12 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo(
     () => ({
       booted: settings != null,
+      playerRoute,
       settings: settings ?? (null as never),
-      appIconUrl,
       appInfo,
       library,
-      queue,
       playlists,
       sources,
-      folders,
       downloads,
       downloadOptions,
       probe,
@@ -1471,7 +1360,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       ...api
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [settings, appIconUrl, appInfo, library, queue, playlists, sources, folders, downloads, downloadOptions, probe, nav, session, preparingPlayback, tracks, lyrics, win, hud, updateStatus, toasts, notificationHistory, dialog, ctxMenu, t, theme]
+    [settings, appInfo, library, playlists, sources, downloads, downloadOptions, probe, nav, session, preparingPlayback, tracks, lyrics, win, hud, updateStatus, toasts, notificationHistory, dialog, ctxMenu, t, theme]
   )
 
   const libraryValue = useMemo<LibraryRuntimeValue>(() => ({
@@ -1482,7 +1371,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     play,
     addMediaDialog,
     addFolderDialog,
-    enqueue,
     toggleFavorite,
     setFavorites,
     removeMedia,
@@ -1500,7 +1388,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     play,
     addMediaDialog,
     addFolderDialog,
-    enqueue,
     toggleFavorite,
     setFavorites,
     removeMedia,
@@ -1512,77 +1399,12 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     toast
   ])
 
+  const store = runtimeStore.useProvider(value)
   return (
-    <RuntimeContext.Provider value={value}>
+    <RuntimeContext.Provider value={store}>
       <LibraryRuntimeContext.Provider value={libraryValue}>
         <CoverStagesContext.Provider value={probe.covers}>{children}</CoverStagesContext.Provider>
       </LibraryRuntimeContext.Provider>
     </RuntimeContext.Provider>
   )
-}
-
-async function captureVideoCover(url: string, signal?: AbortSignal): Promise<string | null> {
-  return await new Promise((resolve) => {
-    const video = document.createElement('video')
-    const events = new AbortController()
-    const onAbort = () => done(null)
-    let settled = false
-    const done = (value: string | null) => {
-      if (settled) return
-      settled = true
-      window.clearTimeout(timeout)
-      events.abort()
-      signal?.removeEventListener('abort', onAbort)
-      video.pause()
-      video.removeAttribute('src')
-      video.load()
-      resolve(value)
-    }
-    const capture = () => {
-      try {
-        if (!video.videoWidth || !video.videoHeight) return done(null)
-        const scale = Math.min(1, coverFrameLimit / Math.max(video.videoWidth, video.videoHeight))
-        const width = Math.max(1, Math.round(video.videoWidth * scale))
-        const height = Math.max(1, Math.round(video.videoHeight * scale))
-        const canvas = document.createElement('canvas')
-        canvas.width = width
-        canvas.height = height
-        const context = canvas.getContext('2d', { willReadFrequently: true })
-        if (!context) return done(null)
-        context.drawImage(video, 0, 0, width, height)
-        const rect = videoCoverCrop(context.getImageData(0, 0, width, height).data, width, height)
-        const output = document.createElement('canvas')
-        const size = videoCoverSize(rect.width, rect.height)
-        output.width = size.width
-        output.height = size.height
-        const outputContext = output.getContext('2d')
-        if (!outputContext) return done(null)
-        outputContext.imageSmoothingQuality = 'high'
-        outputContext.drawImage(canvas, rect.x, rect.y, rect.width, rect.height, 0, 0, size.width, size.height)
-        const data = output.toDataURL('image/jpeg', 0.87)
-        canvas.width = canvas.height = 0
-        output.width = output.height = 0
-        done(data)
-      } catch {
-        done(null)
-      }
-    }
-    const timeout = window.setTimeout(() => done(null), 30_000)
-    signal?.addEventListener('abort', onAbort, { once: true })
-    if (signal?.aborted) return done(null)
-    video.crossOrigin = 'anonymous'
-    video.preload = 'metadata'
-    video.muted = true
-    video.addEventListener('error', () => done(null), { once: true, signal: events.signal })
-    video.addEventListener('loadedmetadata', () => {
-      const target = videoCoverTime(video.duration)
-      if (target > 0) video.currentTime = target
-    }, { once: true, signal: events.signal })
-    video.addEventListener('seeked', capture, { once: true, signal: events.signal })
-    video.addEventListener('loadeddata', () => {
-      if (videoCoverTime(video.duration) === 0) capture()
-    }, { once: true, signal: events.signal })
-    video.src = url
-    video.load()
-  })
 }

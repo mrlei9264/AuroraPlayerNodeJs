@@ -5,29 +5,7 @@
  * and marks the root with data-accent-theme. These late rules bridge the
  * older cinematic surfaces to those tokens without recoloring user media.
  */
-:root[data-accent-theme] .home-page {
-  --cinema-gold: var(--accent);
-  --cinema-gold-light: var(--accent-end);
-  --cinema-text: var(--fg0);
-  color: var(--fg0);
-  background: var(--bg0);
-}
-
-:root[data-accent-theme] .cinema-resume {
-  color: var(--bg0);
-  background: var(--accent-gradient);
-  box-shadow: 0 10px 28px var(--accent-soft);
-}
-:root[data-accent-theme] .cinema-card { color: var(--fg0); }
-:root[data-accent-theme] .cinema-card-image { border-color: color-mix(in srgb, var(--accent) 34%, var(--border)); background: var(--surface); }
 :root[data-accent-theme] .media-artwork-fallback { color: color-mix(in srgb, var(--accent-end) 72%, var(--fg0)); background: linear-gradient(145deg, color-mix(in srgb, var(--surface2) 80%, transparent), var(--bg1)); }
-:root[data-accent-theme] .cinema-card-play { color: var(--bg0); }
-:root[data-accent-theme] .cinema-card-play::before { background: color-mix(in srgb, var(--accent-end) 88%, var(--fg0)); box-shadow: 0 8px 28px var(--shadow); }
-:root[data-accent-theme] .cinema-card-track { background: color-mix(in srgb, var(--fg0) 28%, transparent); }
-:root[data-accent-theme] .cinema-card-track i { background: var(--accent-gradient); }
-:root[data-accent-theme] .cinema-card-title { color: var(--fg0); }
-:root[data-accent-theme] .cinema-empty { color: var(--fg2); border-color: color-mix(in srgb, var(--accent) 34%, var(--border)); background: color-mix(in srgb, var(--surface) 38%, transparent); }
-:root[data-accent-theme] .cinema-empty:hover { color: var(--accent-end); border-color: color-mix(in srgb, var(--accent) 72%, transparent); }
 
 /* Library */
 :root[data-accent-theme] .library-page {

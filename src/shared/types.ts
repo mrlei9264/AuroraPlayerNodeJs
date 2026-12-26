@@ -1,3 +1,10 @@
+export interface MediaArtwork {
+  poster: string | null
+  fanart: string | null
+  custom: boolean
+  revision: number
+}
+
 export interface MediaItem {
   id: number
   url: string
@@ -406,6 +413,7 @@ export type Section =
   | 'player'
 
 export interface NavState {
+  detailsOrigin?: 'home'
   section: Section
   mediaId?: number
   playlistId?: number

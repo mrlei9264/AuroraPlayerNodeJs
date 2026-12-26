@@ -68,7 +68,10 @@ async function decode(entry: Thumbnail): Promise<void> {
   } catch {
     // Keep the card's existing fallback surface; do not decode the full-size
     // original in an <img> when the bounded pipeline fails or is cancelled.
-    if (thumbnails.get(entry.source) === entry) discard(entry)
+    if (thumbnails.get(entry.source) === entry) {
+      for (const listener of entry.listeners) listener('')
+      discard(entry)
+    }
   } finally {
     bitmap?.close()
     if (canvas) canvas.width = canvas.height = 1
@@ -113,10 +116,6 @@ function subscribe(source: string, listener: Listener): () => void {
   }
 }
 
-export function clearIdleThumbnails(): void {
-  for (const entry of thumbnails.values()) if (!entry.listeners.size) discard(entry)
-}
-
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     for (const entry of thumbnails.values()) discard(entry)
@@ -124,9 +123,15 @@ if (import.meta.hot) {
 }
 
 /** Virtualized cards subscribe on mount and cancel/de-reference on unmount. */
-export function ThumbnailImage({ src, ...props }: Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src'> & { src: string }) {
-  const [image, setImage] = useState<{ source: string; url: string } | null>(null)
-  const imageUrl = image?.source === src ? image.url : undefined
+export function ThumbnailImage({ src, onDecodeError, ...props }: Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src'> & { src: string; onDecodeError?: () => void }) {
+  const [image, setImage] = useState<{ source: string; url: string } | null>(() => {
+    const url = thumbnails.get(src)?.url
+    return url ? {source:src,url} : null
+  })
+  useEffect(() => {
+    if (image?.source === src && image.url === '') onDecodeError?.()
+  }, [image, src, onDecodeError])
+  const imageUrl = image?.source === src ? image.url || undefined : undefined
   const attach = useCallback((node: HTMLImageElement | null) => {
     if (!node) return
     // Ref setup may repeat on the same node in development StrictMode.
@@ -135,6 +140,7 @@ export function ThumbnailImage({ src, ...props }: Omit<React.ImgHTMLAttributes<H
     // the element alive after the virtual row has been removed.
     return () => { node.removeAttribute('src') }
   }, [imageUrl])
-  useEffect(() => subscribe(src, (url) => setImage({ source: src, url })), [src])
+  useEffect(() => subscribe(src, url => setImage(previous =>
+    previous?.source === src && previous.url === url ? previous : {source:src,url})), [src])
   return <img {...props} ref={attach} src={imageUrl} />
 }

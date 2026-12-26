@@ -11,7 +11,6 @@ import { MediaProbeService } from './media/probe'
 import { openPreviewInput } from './media/previewInput'
 import { SettingsStore } from './system/settings'
 import { Logger } from './system/diagnostics'
-import { listAppIcons } from './util'
 import { prepareRemoteBluray, type DiscPlaybackPlan } from './playback/remoteBluray'
 import { prepareRemoteBlurayImage } from './playback/remoteBlurayImage'
 import { smbBlurayImagePath } from './playback/bluray'
@@ -57,7 +56,6 @@ export class PlaybackIpc {
   init(): void {
     const { repo, remote, settings } = this.deps
 
-    ipcMain.handle(I.appIconsList, () => listAppIcons())
 
     ipcMain.handle(I.playPlanCancel, () => { ++this.playRequestEpoch })
 
@@ -134,7 +132,7 @@ export class PlaybackIpc {
         url: key, fileName, title: image === true ? fileName.slice(0, -4) : fileName, sourceId, remotePath, sourceName: source.name,
         protocol: source.protocol, isAudio: false, isImage: false, sourceAvailable: true,
       })
-      this.deps.broadcast(E.libraryChanged, this.deps.library.snapshot())
+      this.deps.library.publishItems([item.id])
       return item.id
     })
 
@@ -255,7 +253,7 @@ export class PlaybackIpc {
     if (this.deps.settings.get('resumePlayback') && !isBlurayDriveMedia(plan.item)) {
       this.deps.repo.updatePlaybackProgress(plan.item.id, plan.resumePosition, plan.item.duration)
     }
-    this.deps.broadcast(E.libraryChanged, this.deps.library.snapshot())
+    this.deps.library.publishItems([plan.item.id])
     this.deps.probe.request(plan.item.id, coverFrames)
   }
 

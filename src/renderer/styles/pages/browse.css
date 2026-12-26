@@ -1,0 +1,21 @@
+/* ============ library detail / browse pages ============ */
+.browse-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+.browse-toolbar .spacer { flex: 1; }
+
+.album-grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+
+.track-queue-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: var(--r-md); cursor: pointer; min-width: 0; }
+.track-queue-row:hover { background: var(--bg2); }
+.track-queue-row.active { background: var(--accent-soft); }
+.track-queue-row .tq-index { width: 20px; text-align: center; color: var(--fg3); font-size: calc(12px * var(--font-scale, 1)); flex-shrink: 0; }
+.track-queue-row .tq-main { flex: 1; min-width: 0; }
+.track-queue-row .tq-title { color: var(--fg0); font-weight: 550; font-size: calc(13.5px * var(--font-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-queue-row.active .tq-title { color: var(--accent); }
+.track-queue-row .tq-sub { color: var(--fg2); font-size: calc(12px * var(--font-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-queue-row .tq-dur { color: var(--fg3); font-size: calc(12px * var(--font-scale, 1)); flex-shrink: 0; }

@@ -1,12 +1,12 @@
+import { VirtualRows } from '../shared/virtualRows'
 import React, { useMemo, useState } from 'react'
 import { useRuntime } from '../core/runtime'
 import { EmptyState, PageHeader, QueueRow } from '../shared/ui'
 import { Icon } from '../core/icons'
 
-export function PlaylistsPage() {
-  const { t, playlists, createPlaylist, renamePlaylist, deletePlaylist, confirm, prompt, navigate, nav, session } = useRuntime()
-  const selectedId = nav.playlistId ?? null
-  const playlist = playlists.find((p) => p.id === selectedId) ?? null
+export function PlaylistsPage({ playlistId }: { playlistId?: number }) {
+  const { t, playlists, createPlaylist, renamePlaylist, deletePlaylist, confirm, prompt, navigate } = useRuntime('t', 'playlists', 'createPlaylist', 'renamePlaylist', 'deletePlaylist', 'confirm', 'prompt', 'navigate')
+  const playlist = playlists.find((p) => p.id === playlistId) ?? null
 
   const create = async () => {
     const name = await prompt(t('newPlaylist'), '')
@@ -29,8 +29,9 @@ export function PlaylistsPage() {
   }
 
   return (
-    <div className="col grow">
+    <div className="col grow playlists-page">
       <PageHeader title={playlist ? playlist.name : t('playlists')} subtitle={playlist ? `${playlist.entries.length} ${t('selected')}` : undefined}>
+        {!playlist && <button className="btn" onClick={()=>navigate({section:'library'})}><Icon name="chevronLeft" size={15}/>{t('libraryTitle')}</button>}
         {playlist ? (
           <>
             <button className="btn" onClick={() => void rename()}>
@@ -41,7 +42,7 @@ export function PlaylistsPage() {
               <Icon name="trash" size={15} />
               {t('delete')}
             </button>
-            <button className="btn-icon" onClick={() => navigate({ section: 'playlists' })}>
+            <button className="btn-icon" aria-label={t('back')} onClick={() => navigate({ section: 'playlists' })}>
               <Icon name="close" size={15} />
             </button>
           </>
@@ -62,7 +63,7 @@ export function PlaylistsPage() {
         ) : (
           <div className="grid">
             {playlists.map((pl) => (
-              <div
+              <button type="button"
                 key={pl.id}
                 className="playlist-card"
                 onClick={() => navigate({ section: 'playlists', playlistId: pl.id })}
@@ -76,7 +77,7 @@ export function PlaylistsPage() {
                   <div className="pl-count">{pl.entries.length} {t('selected')}</div>
                 </div>
                 <Icon name="chevronRight" size={16} className="hover-reveal" />
-              </div>
+              </button>
             ))}
           </div>
         )
@@ -88,7 +89,7 @@ export function PlaylistsPage() {
 }
 
 function PlaylistDetail({ playlistId }: { playlistId: number }) {
-  const { t, playlists, play, session, removePlaylistEntry, movePlaylistEntry, enqueue } = useRuntime()
+  const { t, playlists, play, session, removePlaylistEntry, movePlaylistEntry } = useRuntime('t', 'playlists', 'play', 'session', 'removePlaylistEntry', 'movePlaylistEntry')
   const playlist = playlists.find((p) => p.id === playlistId)
   const [dragIndex, setDragIndex] = useState<number | null>(null)
 
@@ -109,16 +110,12 @@ function PlaylistDetail({ playlistId }: { playlistId: number }) {
           <Icon name="play" size={14} />
           {t('playAll')}
         </button>
-        <button className="btn" disabled={!entries.length} onClick={() => void enqueue(entries.map((e) => e.mediaId))}>
-          <Icon name="plus" size={14} />
-          {t('addToQueue')}
-        </button>
       </div>
       {entries.length === 0 ? (
-        <EmptyState icon="playlist" title={t('noQueue')} />
+        <EmptyState icon="playlist" title={t('emptyPlaylist')} />
       ) : (
         <div className="media-list">
-          {entries.map((entry, idx) => (
+          <VirtualRows items={entries} height={60} rowKey={(entry, idx) => entry.mediaId + "-" + idx}>{(entry, idx) => (
             <div
               key={`${entry.mediaId}-${idx}`}
               draggable
@@ -155,7 +152,7 @@ function PlaylistDetail({ playlistId }: { playlistId: number }) {
                 onRemove={() => void removePlaylistEntry(playlist.id, entry.mediaId)}
               />
             </div>
-          ))}
+          )}</VirtualRows>
         </div>
       )}
     </div>

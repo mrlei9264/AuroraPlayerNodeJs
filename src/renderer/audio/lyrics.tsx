@@ -1,5 +1,4 @@
 import React, { memo, useLayoutEffect, useMemo, useRef } from 'react'
-import { useReducedMotion } from 'motion/react'
 import type { LyricsData, LyricsLine, SessionState } from '../../shared/types'
 
 type LyricsProps = {
@@ -10,9 +9,7 @@ type LyricsProps = {
   emptyLabel: string
 }
 
-export function AudioLyrics({ lyrics, session, reducedMotion, label, emptyLabel }: LyricsProps) {
-  const systemReducedMotion = useReducedMotion()
-  const reduceMotion = reducedMotion || Boolean(systemReducedMotion)
+export function AudioLyrics({ lyrics, session, reducedMotion: reduceMotion, label, emptyLabel }: LyricsProps) {
   const viewportRef = useRef<HTMLElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
   const previousIndex = useRef<number | null>(null)
@@ -156,6 +153,7 @@ const LyricText = memo(function LyricText({ line, active, position, endTime, run
     const tokens = ref.current?.querySelectorAll<HTMLElement>('.audio-lyric-token')
     if (!tokens) return
     let frame = 0
+    const lastProgress = new Float64Array(tokens.length).fill(-1)
     const paint = () => {
       const sample = clock.current
       // Bound interpolation so a stalled playback clock cannot keep singing ahead.
@@ -173,6 +171,9 @@ const LyricText = memo(function LyricText({ line, active, position, endTime, run
             ? Math.min(1, Math.max(0, (now - word.time) / (end - word.time)))
             : now >= word.time ? 1 : 0
           : Math.min(1, Math.max(0, (lineProgress - segment.start) / Math.max(.001, segment.end - segment.start)))
+        // Only the word under the playhead needs a style update each frame.
+        if (lastProgress[index] === progress) return
+        lastProgress[index] = progress
         token.style.setProperty('--word-fill', `${progress * 116 - 8}%`)
         token.style.setProperty('--word-light', progress > 0 && progress < 1 ? String(Math.pow(Math.sin(progress * Math.PI), .5)) : '0')
       })

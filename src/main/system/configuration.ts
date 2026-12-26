@@ -12,7 +12,6 @@ import { collectPortableData, downloadsToRestore, parsePortableData, restorePort
 import { CredentialStore } from '../remote/credentials'
 import type { DownloadManager } from '../remote/downloads'
 import { normalizeHost, type RemoteSourceManager, type SourceConfiguration } from '../remote/manager'
-import { appIconDirectory, appIconPath } from '../util'
 import { writeFileAtomically } from './atomicFile'
 import { sanitizeSettings, type AppSettings, type AppSettingsData, type SettingsStore } from './settings'
 import { createMigrationProfile, restartForMigration, type AppDataPaths } from './dataPaths'
@@ -23,7 +22,6 @@ const FORMAT = 'aurora-player-configuration'
 const VERSION = 4
 const MAX_BACKUP_BYTES = 128 * 1024 * 1024
 const BACKGROUND_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif']
-const ICON_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.ico']
 
 function imageMatchesExtension(bytes: Buffer, extension: string): boolean {
   switch (extension) {
@@ -47,7 +45,6 @@ type Configuration = {
   downloadOptions: DownloadOptions
   preferences: InterfacePreferences
   background: Asset | null
-  icon: Asset | null
   data: PortableData
   notifications: NotificationRecord[]
   credentials?: { proxy: string; sources: [number, string][]; sessionSources: [number, string][]; privateKeys: [number, string][] }
@@ -113,7 +110,6 @@ export function registerConfigurationIpc(deps: {
         downloadRoot: dataPaths.downloads, coversDir: dataPaths.covers, includeLocalMedia: includeLocalMedia !== false
       })
       parsePortableData(data, true)
-      const iconFile = appIconPath(snapshot.appIcon)
       const configuration: Configuration = {
         settings: snapshot,
         sources: sources.map(({ hasPassword: _hasPassword, ...source }) => ({ ...source, privateKeyPath: undefined })),
@@ -121,7 +117,6 @@ export function registerConfigurationIpc(deps: {
         downloadOptions: downloads.getOptions(),
         preferences: parsePreferences(rawPreferences),
         background: readAsset(backgroundImage, backgroundsDir, BACKGROUND_EXTENSIONS),
-        icon: iconFile ? readAsset(iconFile, path.dirname(iconFile), ICON_EXTENSIONS) : null,
         data,
         notifications: notifications.snapshot(),
         credentials: password ? protectedData : undefined
@@ -221,7 +216,6 @@ export function registerConfigurationIpc(deps: {
       }
 
       const backgroundImage = backup.background ? restoreAsset(backup.background, backgroundsDir, 'background') : ''
-      const appIcon = backup.icon ? path.basename(restoreAsset(backup.icon, appIconDirectory(), 'aurora-imported')) : backup.settings.appIcon
       const sourceIds = await remote.importConfiguration(backup.sources, new Map(backup.credentials?.sources))
       folders.importPaths(backup.folders)
       await downloads.setOptions(backup.downloadOptions)
@@ -229,7 +223,7 @@ export function registerConfigurationIpc(deps: {
       const sameProxy = (['proxyType', 'proxyServer', 'proxyPort', 'proxyUsername'] as const)
         .every((key) => backup.settings[key] === current[key])
       const applied = await appSettings.applyPatch({
-        ...backup.settings, backgroundImage, appIcon,
+        ...backup.settings, backgroundImage,
         proxyPassword: backup.credentials?.proxy ?? (sameProxy ? current.proxyPassword : '')
       }, true)
       const missingAuthentication = backup.sources.flatMap((source) => {
@@ -355,18 +349,7 @@ async function restoreProfile(paths: AppDataPaths, backup: ReturnType<typeof par
   }
 
   const backgroundImage = backup.background ? restoreAsset(backup.background, paths.backgrounds, 'background') : ''
-  let appIcon = backup.settings.appIcon
-  if (backup.icon) {
-    const directory = path.join(paths.root, 'icons')
-    if (appIcon && path.extname(appIcon).toLowerCase() === backup.icon.extension
-      && !/[<>:"/\\|?*\u0000-\u001f]/.test(appIcon) && !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(appIcon)) {
-      writeFileAtomically(path.join(directory, appIcon), backup.icon.bytes)
-    } else {
-      appIcon = path.basename(restoreAsset(backup.icon, directory, 'aurora-imported'))
-    }
-  }
-
-  writeFileAtomically(paths.settingsFile, JSON.stringify({ ...backup.settings, backgroundImage, appIcon }, null, 2))
+  writeFileAtomically(paths.settingsFile, JSON.stringify({ ...backup.settings, backgroundImage }, null, 2))
   writeFileAtomically(paths.sourcesFile, JSON.stringify(sources, null, 2))
   writeFileAtomically(paths.notificationsFile, JSON.stringify([...backup.notifications].reverse(), null, 2))
   writeFileAtomically(paths.migrationPreferencesFile, JSON.stringify(backup.preferences))
@@ -376,7 +359,7 @@ async function restoreProfile(paths: AppDataPaths, backup: ReturnType<typeof par
 function parsePreferences(value: unknown): InterfacePreferences {
   const raw = record(value)
   const preferences: InterfacePreferences = {}
-  if (raw.libraryView === 'grid' || raw.libraryView === 'list') preferences.libraryView = raw.libraryView
+  if (raw.libraryView === 'grid' || raw.libraryView === 'poster' || raw.libraryView === 'list') preferences.libraryView = raw.libraryView
   if (typeof raw.librarySort === 'string') {
     try {
       const sort = JSON.parse(raw.librarySort)
@@ -406,7 +389,7 @@ function parsePreferences(value: unknown): InterfacePreferences {
   if (typeof raw.libraryBrowse === 'string') {
     try {
       const { kind, query, source, grouped } = record(JSON.parse(raw.libraryBrowse))
-      if ((kind === 'audio' || kind === 'video' || kind === 'all' || kind === 'favorite') && typeof query === 'string'
+      if ((kind === 'audio' || kind === 'video' || kind === 'favorite') && typeof query === 'string'
         && (source === 'all' || source === 'local' || source === 'remote' || source === 'unavailable') && typeof grouped === 'boolean') {
         preferences.libraryBrowse = JSON.stringify({ kind, query, source, grouped })
       }
@@ -434,9 +417,12 @@ function parseConfiguration(value: unknown, encrypted: boolean, legacy: boolean,
   const { backgroundImage: _backgroundPath, proxyPassword: _password, ...settings } = sanitizeSettings(publicSettings)
   for (const [key, defaultValue] of Object.entries(DEFAULT_APP_SETTINGS)) {
     if (key === 'backgroundImage' || key === 'proxyPassword') continue
+    if (!(key in publicSettings) && ['startupMode','accentOverride','backgroundStrength','previewLimitMB','seekStep','autoSubtitles','audioLanguage','shortcutPlay','shortcutMute','shortcutFullscreen'].includes(key)) {
+      Object.assign(settings, { [key]: defaultValue })
+      continue
+    }
     if (typeof publicSettings[key] !== typeof defaultValue || !Object.hasOwn(settings, key)) throw new Error('Invalid app settings')
   }
-  if (settings.appIcon !== undefined && path.basename(settings.appIcon) !== settings.appIcon) throw new Error('Invalid app icon')
   if (!Array.isArray(raw.sources) || !Array.isArray(raw.folders)) throw new Error('Invalid sources or folders')
   const sources = raw.sources.map(parseSource)
   const sourceIds = new Set(sources.map((source) => source.id))
@@ -470,7 +456,6 @@ function parseConfiguration(value: unknown, encrypted: boolean, legacy: boolean,
     data: legacy ? null : parsePortableData(raw.data, downloadRecordsOnly),
     notifications: legacy ? [] : parseNotificationHistory(raw.notifications),
     background: parseAsset(raw.background, BACKGROUND_EXTENSIONS),
-    icon: parseAsset(raw.icon, ICON_EXTENSIONS)
   }
 }
 

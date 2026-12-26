@@ -1,3 +1,4 @@
+import { colorThemeAt } from '../../shared/colorThemes'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import startupAnimationIconUrl from '../assets/icon/app_icon.png'
 import { fontFamilyStack } from '../core/appearance'
@@ -12,39 +13,38 @@ const MAX_WAIT_MS = 10000
 type Exit = 'handoff' | 'fade'
 
 interface StartupAnimationProps {
+  mode: 'full' | 'simple' | 'quick'
+  accent: string
+  enabled: boolean
+  accentIndex: number
   ready: boolean
+  onFinished?: () => void
   reducedMotion: boolean
   fontFamily: string
   fontSize: number
 }
 
-export function StartupAnimation({ ready, reducedMotion, fontFamily, fontSize }: StartupAnimationProps) {
+export function StartupAnimation({ enabled, mode, accent, accentIndex, ready, onFinished, reducedMotion, fontFamily, fontSize }: StartupAnimationProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [systemReducedMotion, setSystemReducedMotion] = useState(
-    () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
-  const reduceMotion = reducedMotion || systemReducedMotion
   const [introFinished, setIntroFinished] = useState(false)
   const [sceneFailed, setSceneFailed] = useState(false)
   const [exit, setExit] = useState<Exit | null>(null)
-  const [visible, setVisible] = useState(true)
+  // Preferences changed in Settings apply to the next launch only.
+  const [visible, setVisible] = useState(enabled)
+  const [theme] = useState(() => {
+    const base = colorThemeAt(accentIndex)
+    return accent ? { ...base, start: accent } : base
+  })
+  const [intro] = useState(mode)
   const finish = useCallback((mode: Exit) => setExit((current) => current ?? mode), [])
-  const handoff = exit === 'handoff' && !reduceMotion
-  const exitDuration = reduceMotion ? REDUCED_EXIT_MS : handoff ? HANDOFF_MS : FADE_MS
+  const handoff = exit === 'handoff' && !reducedMotion
+  const exitDuration = reducedMotion ? REDUCED_EXIT_MS : handoff ? HANDOFF_MS : FADE_MS
   const exitClass = handoff ? ' is-handing-off' : exit ? ' is-fading' : ''
-  const staticLogo = reduceMotion || sceneFailed
-
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const update = () => setSystemReducedMotion(media.matches)
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
+  const staticLogo = reducedMotion || sceneFailed || intro !== 'full'
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!visible || reduceMotion || !canvas) return
+    if (!visible || staticLogo || !canvas) return
 
     const titleFont = `500 ${fontSize * 7}px ${fontFamilyStack(fontFamily)}`
     const image = new Image()
@@ -54,7 +54,7 @@ export function StartupAnimation({ ready, reducedMotion, fontFamily, fontSize }:
     Promise.all([image.decode(), document.fonts.load(titleFont, TITLE).catch(() => [])])
       .then(() => {
         if (!active) return
-        stopScene = startStartupScene(canvas, image, TITLE, titleFont, () => setIntroFinished(true))
+        stopScene = startStartupScene(canvas, image, TITLE, titleFont, theme, () => setIntroFinished(true))
         if (!stopScene) setSceneFailed(true)
       })
       .catch(() => {
@@ -64,19 +64,22 @@ export function StartupAnimation({ ready, reducedMotion, fontFamily, fontSize }:
       active = false
       stopScene?.()
     }
-  }, [visible, reduceMotion, fontFamily, fontSize])
+  }, [visible, staticLogo, fontFamily, fontSize, theme])
 
   useEffect(() => {
-    if (exit) return
+    if (!visible || exit) return
     const timer = window.setTimeout(() => finish('fade'), MAX_WAIT_MS)
     return () => window.clearTimeout(timer)
-  }, [exit, finish])
+  }, [visible, exit, finish])
 
   useEffect(() => {
-    if (!ready) return
-    if (reduceMotion || sceneFailed) finish('fade')
-    else if (introFinished) finish('handoff')
-  }, [finish, introFinished, ready, reduceMotion, sceneFailed])
+    if (!visible || !ready) return
+    if (reducedMotion || sceneFailed) finish('fade')
+    else if (intro !== 'full') {
+      const timer = window.setTimeout(() => finish('fade'), intro === 'quick' ? 120 : 1040)
+      return () => window.clearTimeout(timer)
+    } else if (introFinished) finish('handoff')
+  }, [visible, intro, finish, introFinished, ready, reducedMotion, sceneFailed])
 
   useEffect(() => {
     if (!exit) return
@@ -96,11 +99,15 @@ export function StartupAnimation({ ready, reducedMotion, fontFamily, fontSize }:
     return () => window.removeEventListener('keydown', skip, true)
   }, [exit, finish, visible])
 
+  useEffect(() => {
+    if (!visible) onFinished?.()
+  }, [visible, onFinished])
+
   if (!visible) return null
 
   return (
     <div
-      className={`startup-sequence${exitClass}${staticLogo ? ' is-static' : ''}`}
+      data-intro={reducedMotion ? 'quick' : intro} className={`startup-sequence${exitClass}${staticLogo ? ' is-static' : ''}`}
       style={{ '--startup-exit-duration': `${exitDuration}ms` } as React.CSSProperties}
       role="status"
       aria-label={TITLE}

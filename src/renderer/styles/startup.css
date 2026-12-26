@@ -81,3 +81,27 @@
   from { opacity: .25; transform: translateY(9px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+html:not(.reduce-motion) .startup-sequence[data-intro="simple"] .startup-static-logo {
+  filter: drop-shadow(0 12px 36px var(--accent-soft));
+  animation: intro-arrive 720ms var(--ease-out) backwards;
+}
+@keyframes intro-arrive { from { opacity: 0; transform: translateY(10px) scale(.9); } }
+
+.startup-preview {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}
+.startup-preview::backdrop { background: transparent; }
+.startup-preview .startup-sequence { cursor: pointer; }
+.intro-preview-button { display: inline-flex; align-items: center; gap: 5px; }

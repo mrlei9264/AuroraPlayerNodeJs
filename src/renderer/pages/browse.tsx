@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react'
+import { useSystemReducedMotion } from '../core/systemMotion'
+import { useItemRevealAnimation } from '../shared/tabMotion'
+import React, { useMemo, useRef, useState } from 'react'
 import { LiquidGlass } from '../shared/liquidGlass'
 import { useRuntime } from '../core/runtime'
 import { MediaTile, MediaRow, EmptyState, PageHeader, SearchBox, FilterChips } from '../shared/ui'
@@ -8,11 +10,15 @@ import { displayMediaTitle } from '../../shared/types'
 export type BrowseKind = 'video' | 'audio'
 
 export function BrowsePage({ kind }: { kind: BrowseKind }) {
-  const { t, library, play, session } = useRuntime()
+  const { t, library, play, session, settings } = useRuntime('t', 'library', 'play', 'session', 'settings')
   const [query, setQuery] = useState('')
   const [view, setView] = useState<'grid' | 'list'>('grid')
   const [sort, setSort] = useState<'recent' | 'title' | 'artist' | 'duration'>('recent')
   const [filter, setFilter] = useState<'all' | 'favorites' | 'available' | 'missing'>('all')
+
+  const itemsRef = useRef<HTMLDivElement>(null)
+  const reducedMotion = useSystemReducedMotion() || settings.reducedMotion
+  useItemRevealAnimation([view, sort, filter].join(':'), reducedMotion, itemsRef, ':scope > *')
 
   const items = useMemo(() => {
     let list = library.filter((i) => !i.isImage && (kind === 'video' ? !i.isAudio : i.isAudio))
@@ -96,13 +102,13 @@ export function BrowsePage({ kind }: { kind: BrowseKind }) {
           description={query ? '' : t('emptyLibraryDesc')}
         />
       ) : view === 'grid' ? (
-        <div className={`grid browse-deferred ${kind === 'audio' ? 'cover' : ''}`}>
+        <div ref={itemsRef} className={`grid browse-deferred ${kind === 'audio' ? 'cover' : ''}`}>
           {items.map((item, index) => (
             <MediaTile key={item.id} item={item} onPlay={() => void play(allIds, index)} />
           ))}
         </div>
       ) : (
-        <div className="media-list browse-deferred">
+        <div ref={itemsRef} className="media-list browse-deferred">
           {items.map((item, idx) => (
             <MediaRow
               key={item.id}

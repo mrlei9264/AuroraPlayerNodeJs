@@ -243,6 +243,7 @@ export class MediaProbeService {
   private audioFeatureCache = new Map<number, MediaAudioFeatures>()
   private durationCache = new Map<number, number>()
   private trackCache = new Map<number, MediaTrackCatalog>()
+  private changedIds = new Set<number>()
   private libraryEmitTimer: ReturnType<typeof setTimeout> | null = null
   private coverDir: string
 
@@ -329,7 +330,7 @@ export class MediaProbeService {
         if (current?.url === item.url) writeLru(this.durationCache, mediaId, duration)
         if (Math.abs(duration - item.duration) > 0.5) {
           this.repo.updateFields(mediaId, { duration })
-          this.emitLibrary()
+          this.emitLibrary(mediaId)
         }
         return duration
       }
@@ -460,7 +461,7 @@ export class MediaProbeService {
     this.forgetMedia(mediaId)
     this.repo.updateFields(mediaId, { metaProbed: false })
     const queued = this.enqueueProbe(item)
-    this.emitLibrary(true)
+    this.emitLibrary(mediaId)
     return queued
   }
 
@@ -475,6 +476,12 @@ export class MediaProbeService {
     }
   }
 
+  dispose(): void {
+    this.cancel()
+    if (this.libraryEmitTimer) clearTimeout(this.libraryEmitTimer)
+    this.changedIds.clear()
+  }
+
   cancel(): void {
     this.pending.clear()
     for (const job of this.running.values()) job.controller.abort()
@@ -482,6 +489,7 @@ export class MediaProbeService {
   }
 
   forgetMedia(mediaId: number): void {
+    this.changedIds.delete(mediaId)
     this.pending.delete(mediaId)
     this.running.get(mediaId)?.controller.abort()
     this.setCoverStage(mediaId)
@@ -507,13 +515,13 @@ export class MediaProbeService {
       if (item?.url === job.url && !signal.aborted) {
         if (item.protocol === 'local' && !fs.existsSync(item.url)) {
           this.repo.updateFields(item.id, { sourceAvailable: false, metaProbed: true })
-          this.emitLibrary()
+          this.emitLibrary(item.id)
         } else {
           if (!item.isAudio) this.setCoverStage(item.id, 'reading')
           const tags = isBlurayMedia(item) ? {}
             : item.protocol === 'local' ? await probeTags(job.url) : await this.readRemoteTags(item)
           await this.finishProbe(item, tags, signal, job.frames)
-          if (!signal.aborted) this.emitLibrary(true)
+          if (!signal.aborted) this.emitLibrary(item.id)
         }
       }
     } catch (err) {
@@ -567,10 +575,14 @@ export class MediaProbeService {
       this.removeTemporaryCover(coverPath)
       return
     }
+    if (current.coverPath !== item.coverPath && coverPath) {
+      this.removeTemporaryCover(coverPath)
+      coverPath = null
+    }
     this.repo.updateFields(item.id, {
-      title: metadata.title ?? current.title,
-      artist: metadata.artist ?? current.artist,
-      album: metadata.album ?? current.album,
+      title: current.title !== item.title ? current.title : metadata.title ?? current.title,
+      artist: current.artist !== item.artist ? current.artist : metadata.artist ?? current.artist,
+      album: current.album !== item.album ? current.album : metadata.album ?? current.album,
       duration: disc ? current.duration : duration || current.duration,
       coverPath: coverPath ?? current.coverPath,
       metaProbed: !disc || coverPath !== null
@@ -691,18 +703,16 @@ export class MediaProbeService {
     this.broadcast(E.probeProgress, p)
   }
 
-  private emitLibrary(immediate = false): void {
-    if (immediate) {
-      if (this.libraryEmitTimer) clearTimeout(this.libraryEmitTimer)
-      this.libraryEmitTimer = null
-      this.broadcast(E.libraryChanged, this.repo.loadAll())
-      return
-    }
+  private emitLibrary(mediaId: number): void {
+    this.changedIds.add(mediaId)
     if (this.libraryEmitTimer) return
     this.libraryEmitTimer = setTimeout(() => {
       this.libraryEmitTimer = null
-      this.broadcast(E.libraryChanged, this.repo.loadAll())
-    }, 400)
+      const ids = Array.from(this.changedIds)
+      this.changedIds.clear()
+      const items = this.repo.findByIds(ids).filter(item => !item.isImage)
+      if (items.length) this.broadcast(E.libraryDelta, {items})
+    }, 120)
   }
 }
 

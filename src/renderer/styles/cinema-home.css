@@ -1,5 +1,3 @@
-/* The home composition is intentionally blue/gold in both Classic and Tahoe.
-   A single generated scene supplies the film, light beams, bokeh and floor. */
 #root:has(.cinema-home-shell) { background: var(--cinema-navy); }
 #root:has(.cinema-library-shell) { background: var(--cinema-navy); }
 :root.custom-background #root:has(.cinema-home-shell),
@@ -29,232 +27,281 @@
 #root .shell.cinema-library-shell { background: transparent; }
 #root .cinema-library-shell .main { background: transparent; min-width: 0; }
 #root .cinema-library-shell .route-stage { overflow-y: auto; overflow-x: hidden; }
-#root .cinema-home-shell .home-page {
-  --cinema-gold: var(--accent);
-  --cinema-gold-light: var(--accent-end);
-  --cinema-text: var(--fg0);
-  padding: clamp(78px, 10.3vh, 112px) var(--page-gutter) 52px;
-  min-height: 100%;
-  overflow: visible;
-  background: transparent;
-  color: var(--cinema-text);
-}
-#root .home-page .cinema-hero {
-  height: clamp(320px, 20vw, 440px);
-  min-height: calc(320px * var(--font-scale, 1));
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none !important;
-  overflow: hidden;
+
+/* Home uses a full-window backdrop. Only the action and navigation surfaces
+   need glass, so the shelf stays inexpensive even with large libraries. */
+#root .prism-shell .prism-home {
+  position: relative;
   isolation: isolate;
+  flex: 1 0 auto;
+  min-height: 100%;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(16px, 3.5vh, 48px);
+  padding: var(--prism-page-top) clamp(36px, 5vw, 110px) var(--prism-dock-clearance);
+  color: var(--fg0);
+  background: none;
 }
-#root .home-page .cinema-copy {
-  top: 22%;
-  left: 0;
-  width: min(52%, 700px);
-  z-index: 3;
-}
-#root .home-page .cinema-hero-art {
+
+.prism-home-canvas {
   position: absolute;
+  z-index: -1;
   inset: 0;
-  z-index: 1;
-  display: block;
   overflow: hidden;
-  /* Fade the artwork itself, leaving custom page backgrounds visible and
-     keeping the left-hand copy outside the opaque part of the image. */
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, transparent 38%, rgb(0 0 0 / .08) 52%, rgb(0 0 0 / .65) 72%, #000 92%);
-  mask-image: linear-gradient(to right, transparent 0%, transparent 38%, rgb(0 0 0 / .08) 52%, rgb(0 0 0 / .65) 72%, #000 92%);
+  background: var(--prism-background);
   pointer-events: none;
 }
-#root .home-page .cinema-hero-art .cinema-audio-artwork { position: absolute; inset: 0; z-index: 3; opacity: .9; }
-#root .home-page .cinema-hero-art .library-audio-artwork::before { display: none; }
-#root .home-page .cinema-hero-art .library-audio-artwork-backdrop {
-  inset: 0;
-  width: 100% !important;
-  height: 100% !important;
-  opacity: 1;
-  filter: none !important;
-}
-#root .home-page .cinema-hero-art .has-artwork :is(.library-audio-mark, .library-audio-wave) { display: none; }
-#root .home-page .cinema-hero-art img {
-  /* Keep intrinsic image dimensions out of layout: percentage heights on a
-     grid item can otherwise grow the row before the hero clips the image. */
-  position: absolute;
-  inset: 0;
-  display: block;
+
+.prism-home-canvas img {
   width: 100%;
   height: 100%;
-  min-width: 0;
-  min-height: 0;
-  max-width: 100%;
-  max-height: 100%;
-  aspect-ratio: auto;
-  object-fit: contain;
-  object-position: right center;
-  border-radius: 0;
-  box-shadow: none;
-}
-#root .home-page .cinema-hero-art-fallback {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
-  color: var(--accent-end);
-  background: radial-gradient(circle at 62% 48%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 58%);
+  object-fit: cover;
+  object-position: center 36%;
 }
-#root .home-page .cinema-hero-art-fallback > svg { opacity: .48; }
-#root .home-page :is(.cinema-title-block, .cinema-meta, .cinema-actions, .cinema-rail) { opacity: 1; animation: none; }
-#root .home-page .cinema-copy h1 {
-  display: block;
-  white-space: nowrap;
+
+.prism-home-canvas::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 13% 68%, color-mix(in srgb, var(--art-tint) 17%, transparent), transparent 56%),
+    linear-gradient(0deg, var(--bg0) 0%, color-mix(in srgb, var(--bg0) 93%, transparent) 20%, transparent 63%),
+    linear-gradient(90deg, color-mix(in srgb, var(--bg0) 96%, transparent), color-mix(in srgb, var(--bg0) var(--art-shade, 69%), transparent) 42%, transparent 87%),
+    linear-gradient(180deg, rgb(2 6 16 / .65), transparent 22%);
+}
+
+.prism-home-feature {
+  align-self: center;
+  min-width: 0;
+  max-width: min(65%, 1000px);
+  padding-block: 10px;
+}
+
+.home-kicker, .cinema-meta, .cinema-tags, .home-actions, .home-actions button,
+.home-progress, .recent-heading, .recent-switch, .recent-paging {
+  display: flex;
+  align-items: center;
+}
+
+.home-kicker {
+  gap: 8px;
+  margin-bottom: clamp(10px, 1.8vh, 24px);
+  font-size: calc(var(--text-sm) * var(--font-scale, 1));
+  letter-spacing: .12em;
+  font-weight: 650;
+  text-transform: uppercase;
+  color: var(--art-highlight);
+}
+
+.home-kicker span { border-left: 1px solid var(--border-strong); padding-left: 12px; margin-left: 4px; }
+
+.prism-home-feature h1 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: calc(clamp(36px, min(5vw, 8vh), 96px) * var(--font-scale, 1));
+  font-weight: 690;
+  line-height: 1.13;
+  letter-spacing: -.035em;
+  text-shadow: 0 2px 20px rgb(0 0 0 / .28);
+}
+
+.prism-home-feature h1:lang(zh) { letter-spacing: -.015em; }
+.prism-home-feature p { margin-top: 16px; font-size: calc(var(--text-lg) * var(--font-scale, 1)); color: var(--fg1); }
+.prism-home-empty { grid-row: 1 / -1; }
+.prism-home-empty small { display: block; margin-top: 24px; color: var(--fg2); font-size: .95em; }
+
+.cinema-meta {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: clamp(12px, 2vh, 24px);
+  color: var(--fg1);
+  font-size: calc(15px * var(--font-scale, 1));
+}
+
+.cinema-meta:empty { display: none; }
+.cinema-subtitle { max-width: 38%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.cinema-duration, .cinema-tags { flex-shrink: 0; }
+.cinema-tags { gap: 6px; flex-wrap: wrap; max-width: 100%; }
+.cinema-tag {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: calc(clamp(38px, 3.85vw, 64px) * var(--font-scale, 1));
-  font-weight: 700;
-  letter-spacing: -.04em;
-  line-height: 1.15;
-  color: var(--fg0);
-  text-shadow: 0 2px 16px rgb(0 0 0 / .55);
-  -webkit-line-clamp: unset;
-}
-#root .home-page .cinema-title-rule {
-  width: clamp(80px, 6vw, 110px);
-  height: 2px;
-  margin-top: 12px;
-  background: var(--accent-end);
-  opacity: .9;
-  transform: none;
-  animation: none;
-}
-#root .home-page .cinema-meta {
-  display: flex;
-  flex-wrap: wrap;
-  width: min(100%, 680px);
-  align-items: center;
-  gap: 14px 20px;
-  min-height: 30px;
-  margin-top: 20px;
-  color: #d1d8e1;
-  text-shadow: 0 1px 8px rgb(0 0 0 / .6);
-  font-size: calc(clamp(16px, 1.35vw, 21px) * var(--font-scale, 1));
-  line-height: 1.4;
-}
-.cinema-subtitle { max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(15px * var(--font-scale, 1)); }
-.cinema-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; border-left: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); padding-left: 22px; }
-.cinema-tag { display: inline-flex; min-height: 28px; align-items: center; padding: 3px 12px; font-size: calc(14px * var(--font-scale, 1)); line-height: 1.1; white-space: nowrap; color: var(--fg1); background: color-mix(in srgb, var(--surface) 48%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border)); border-radius: 7px; box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg0) 7%, transparent) !important; }
-.cinema-tag-atmos { color: var(--accent-end); }
-#root .home-page .cinema-actions { margin-top: 38px; }
-#root .home-page .cinema-resume {
-  width: calc(clamp(210px, 14.5vw, 240px) * var(--control-scale, 1));
-  height: calc(clamp(58px, 6.5vh, 66px) * var(--control-scale, 1));
-  border-radius: 34px;
-  border: 1px solid color-mix(in srgb, var(--accent-end) 74%, transparent);
-  gap: 16px;
-  color: var(--bg0);
-  font-size: calc(clamp(19px, 1.45vw, 23px) * var(--font-scale, 1));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  padding: 2px 7px;
+  background: color-mix(in srgb, var(--bg0) 42%, transparent);
+  font-size: calc(var(--text-sm) * var(--font-scale, 1));
   font-weight: 600;
-  letter-spacing: .1em;
-  background: var(--accent-gradient);
-  box-shadow: 0 10px 30px var(--accent-soft), 0 0 24px color-mix(in srgb, var(--accent) 16%, transparent), inset 0 1px 0 color-mix(in srgb, var(--fg0) 45%, transparent) !important;
-  transition: transform 200ms ease, filter 200ms ease, box-shadow 200ms ease;
+  white-space: nowrap;
 }
-#root .home-page .cinema-resume:hover { transform: translateY(-2px); filter: brightness(1.08); }
-#root .home-page .cinema-resume:active { transform: translateY(0); }
-#root .home-page .cinema-rail {
-  margin-top: 24px;
-  padding: 15px 0 0;
-  border-top: 1px solid color-mix(in srgb, var(--accent) 14%, var(--border));
-}
-#root .home-page .cinema-section-head { margin-bottom: 12px; min-height: 30px; }
-#root .home-page .cinema-section-head h2 { color: var(--fg0); font-size: calc(clamp(21px, 1.55vw, 27px) * var(--font-scale, 1)); font-weight: 600; letter-spacing: .035em; }
-#root .home-page .cinema-card-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(16px, 1.15vw, 24px); }
-#root .home-page .cinema-card {
-  display: block;
-  min-width: 0;
-  padding: 0;
-  text-align: left;
-  color: var(--fg0);
-  animation: none;
-  transition: transform 220ms ease;
-}
-#root .home-page .cinema-card:hover { transform: translateY(-3px); }
-#root .home-page .cinema-card-image {
-  height: auto;
-  aspect-ratio: 16 / 9;
-  border-radius: 18px;
-  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
-  background: linear-gradient(120deg, color-mix(in srgb, var(--surface2) 55%, transparent), color-mix(in srgb, var(--bg0) 78%, transparent) 66%);
-  box-shadow: var(--cinema-rim), 0 10px 25px #0003 !important;
-  backdrop-filter: blur(12px);
-  rotate: none;
-  translate: none;
-  will-change: auto;
-  transition: border-color 200ms ease;
-}
-#root .home-page .cinema-card-image::after { background: linear-gradient(180deg, transparent 65%, #06101c59); }
-#root .home-page .cinema-card-image img { opacity: 1; object-fit: cover; transform: none; filter: none; }
-#root .home-page .cinema-card:hover .cinema-card-image { border-color: var(--accent-end); }
-#root .home-page .cinema-card.is-featured .cinema-card-image {
-  border: 2px solid var(--accent);
-  box-shadow: inset 0 0 0 1px #fff2, 0 0 20px color-mix(in srgb, var(--accent) 24%, transparent), 0 0 42px color-mix(in srgb, var(--accent) 10%, transparent) !important;
-}
-#root .home-page .cinema-card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 12px; font-size: calc(clamp(14px, 1.02vw, 17px) * var(--font-scale, 1)); line-height: 1.5; font-weight: 400; color: var(--fg0); }
-#root .home-page .cinema-card-track { left: 13px; right: 13px; bottom: 14px; height: 6px; border-radius: 6px; background: color-mix(in srgb, var(--fg0) 28%, transparent); z-index: 4; overflow: hidden; }
-#root .home-page .cinema-card-track i { height: 100%; border-radius: inherit; background: var(--accent-end); box-shadow: none !important; }
-#root .home-page .cinema-card-play { color: var(--fg0); z-index: 3; }
-#root .home-page .cinema-card-play::before { background: color-mix(in srgb, var(--bg0) 75%, transparent); border: 1px solid color-mix(in srgb, var(--accent-end) 50%, transparent); backdrop-filter: blur(8px); }
-#root .home-page .cinema-card:focus-visible .cinema-card-play { opacity: 1; }
-#root .home-page .media-artwork-fallback { background: #102a4070; color: #72dcff; }
-#root .home-page-empty { padding: 80px 30px; }
-#root .home-page .cinema-empty { border: 1px solid #7bcbff66; background: #0b2239b8; color: #d5e9f9; backdrop-filter: blur(16px); border-radius: 22px; }
-#root .home-page .cinema-empty:hover { color: #a3e8ff; border-color: #a3e8ff; }
 
-@media (max-width: 1400px) {
-  #root .home-page .cinema-meta { gap: 12px; }
-  .cinema-tags { gap: 8px; padding-left: 14px; }
+.home-progress {
+  gap: 14px;
+  width: min(100%, 420px);
+  margin-top: clamp(12px, 2vh, 24px);
+  color: var(--fg1);
+  font-size: calc(var(--text-md) * var(--font-scale, 1));
 }
-@media (max-height: 800px) {
-  #root .home-page .cinema-copy { top: 18%; }
-  #root .home-page .cinema-actions { margin-top: 25px; }
-  #root .home-page .cinema-rail { margin-top: 20px; padding-top: 12px; }
+
+.home-progress progress { appearance: none; flex: 1; min-width: 0; height: 4px; border: 0; }
+.home-progress progress::-webkit-progress-bar { background: var(--border-strong); border-radius: var(--r-pill); }
+.home-progress progress::-webkit-progress-value { background: var(--art-progress); border-radius: var(--r-pill); }
+.home-actions { margin-top: clamp(18px, 3.6vh, 42px); gap: 12px; }
+.home-actions button {
+  position: relative;
+  justify-content: center;
+  min-height: clamp(44px, 6.2vh, 56px);
+  gap: 9px;
+  padding: 0 clamp(18px, 2vw, 34px);
+  border-radius: var(--r-pill);
+  font-size: calc(15px * var(--font-scale, 1));
+  font-weight: 660;
+  transition: transform var(--m-fast), filter var(--m-fast);
 }
-@media (max-height: 700px) {
-  #root .home-page { padding-top: 64px; }
-  #root .home-page .cinema-hero { height: clamp(290px, 52vh, 335px); min-height: calc(290px * var(--font-scale, 1)); }
-  #root .home-page .cinema-copy { top: 16%; }
-  #root .home-page .cinema-actions { margin-top: 18px; }
-  #root .home-page .cinema-rail { margin-top: 16px; padding-top: 10px; }
+
+.home-primary { color: var(--bg0); background: var(--fg0); }
+.home-primary svg { stroke-width: 2.1; }
+.home-actions .liquid-surface { --glass-light: color-mix(in srgb, var(--bg0) var(--art-glass, 54%), transparent); }
+.home-actions button:hover { transform: translateY(-2px); filter: brightness(1.12); }
+.home-primary:hover { background: var(--accent); }
+.home-actions button:active { transform: scale(.98); }
+
+.recent-heading { justify-content: space-between; gap: 16px; margin-bottom: 12px; min-height: 32px; }
+.recent-switch { gap: 24px; }
+.recent-switch button, .recent-heading h2 {
+  position: relative;
+  padding: 4px 0;
+  font-weight: 630;
+  font-size: calc(clamp(16px, 1.4vw, 22px) * var(--font-scale, 1));
 }
-@media (max-width: 1199px) {
-  #root .home-page .cinema-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-  #root .home-page .cinema-copy h1 { font-size: calc(clamp(30px, 4vw, 44px) * var(--font-scale, 1)); }
-  #root .home-page .cinema-subtitle { max-width: 120px; }
+
+.recent-switch button[aria-pressed='false'] { color: var(--fg3); }
+.recent-switch button[aria-pressed='false']:hover { color: var(--fg0); }
+.recent-switch button { transition: color var(--m-fast); }
+.recent-switch button::after {
+  transform: scaleX(0);
+  transition: transform var(--m-normal) var(--ease-out);
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--art-highlight);
+  border-radius: var(--r-pill);
 }
-@media (max-width: 800px) {
-  #root .home-page .cinema-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #root .home-page .cinema-copy { width: calc(100% - 48px); top: 17%; }
-  #root .home-page .cinema-hero-art {
-    -webkit-mask-image: linear-gradient(to right, transparent 55%, rgb(0 0 0 / .1) 72%, rgb(0 0 0 / .5) 100%);
-    mask-image: linear-gradient(to right, transparent 55%, rgb(0 0 0 / .1) 72%, rgb(0 0 0 / .5) 100%);
-  }
-  #root .home-page .cinema-hero { min-height: 360px; }
-  #root .home-page .cinema-meta { font-size: calc(15px * var(--font-scale, 1)); }
-  #root .home-page .cinema-tags { border-left: 0; padding-left: 0; }
+
+.recent-switch button[aria-pressed='true']::after { transform: scaleX(1); }
+.recent-paging { gap: 8px; }
+.recent-paging span { margin-right: 6px; font-size: .95em; color: var(--fg2); }
+.recent-paging button {
+  display: grid;
+  place-items: center;
+  height: var(--control-sm);
+  width: var(--control-sm);
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--control-tint);
 }
-html.reduce-motion #root .home-page *,
-html.reduce-motion #root .home-page *::before,
-html.reduce-motion #root .home-page *::after { animation: none !important; transition: none !important; }
-html.reduce-motion #root .home-page :is(.cinema-card:hover, .cinema-resume:hover) { transform: none; }
-html.reduce-transparency #root .home-page :is(.cinema-card-image, .cinema-empty) { background: #0b2136; backdrop-filter: none; }
+.recent-paging button:disabled { opacity: .38; cursor: default; }
+.recent-paging button:enabled:hover { background: var(--accent-soft); border-color: var(--accent); }
+
+.prism-recent-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(12px, 1.5vw, 32px);
+}
+
+.cinema-card {
+  min-width: 0;
+  text-align: start;
+  border-radius: var(--media-radius);
+}
+
+.cinema-card-image {
+  position: relative;
+  overflow: hidden;
+  height: clamp(92px, min(12vw, 17vh), 250px);
+  border-radius: var(--media-radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  transition: border-color var(--m-fast);
+}
+.cinema-card-image > img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform var(--m-normal); }
+.cinema-card-image::after { content: ''; position: absolute; inset: 0; background: linear-gradient(transparent 48%, rgb(0 0 0 / .48)); }
+.cinema-card-time {
+  position: absolute;
+  z-index: 1;
+  bottom: 10px;
+  right: 10px;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  color: white;
+  font-size: calc(var(--text-sm) * var(--font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  background: rgb(3 7 15 / .75);
+}
+
+.cinema-card-title {
+  display: block;
+  margin-top: 8px;
+  padding-inline: 2px;
+  font-size: calc(var(--text-base) * var(--font-scale, 1));
+  font-weight: 560;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cinema-card-play {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity var(--m-fast);
+}
+.cinema-card-play svg {
+  box-sizing: content-box;
+  padding: 11px;
+  color: var(--bg0);
+  border-radius: 50%;
+  background: var(--fg0);
+}
+.cinema-card-track { position: absolute; z-index: 2; inset: auto 0 0; height: var(--media-progress-height); background: var(--border-strong); }
+.cinema-card-track i { display: block; height: 100%; background: var(--art-progress); }
+.cinema-card:is(:hover, :focus-visible, .is-featured) .cinema-card-image { border-color: var(--accent); }
+.cinema-card:is(:hover, :focus-visible) .cinema-card-play { opacity: 1; }
+.cinema-card:is(:hover, :focus-visible) .cinema-card-image > img { transform: scale(1.035); }
+.cinema-card.is-featured .cinema-card-title { color: var(--accent); }
+
+@media (max-height: 710px) {
+  #root .prism-shell .prism-home { padding-top: 60px; gap: 12px; }
+  .prism-home-feature { padding-block: 4px; }
+  .prism-home-feature h1 { font-size: calc(6.4vh * var(--font-scale, 1)); }
+  .home-kicker, .recent-heading { margin-bottom: 7px; }
+  .cinema-meta, .home-progress { margin-top: 8px; }
+  .home-actions { margin-top: 14px; }
+  .cinema-card-image { height: 15vh; }
+}
+
+@media (max-width: 1100px) {
+  .prism-home-feature { max-width: 82%; }
+  .cinema-meta { gap: 8px; }
+}
+
+@media (max-width: 760px) {
+  .prism-home-feature { max-width: 100%; }
+  .home-actions { flex-wrap: wrap; }
+  .prism-recent-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+html.reduce-motion #root .prism-home :is(button, img, .cinema-card-play, .cinema-card-image) { transition: none; transform: none; }
 @media (prefers-reduced-motion: reduce) {
-  #root .home-page *, #root .home-page *::before, #root .home-page *::after { animation: none !important; transition: none !important; }
-  #root .home-page :is(.cinema-card:hover, .cinema-resume:hover) { transform: none; }
-}
-@media (prefers-reduced-transparency: reduce) {
-  #root .home-page :is(.cinema-card-image, .cinema-empty) { background: #0b2136; backdrop-filter: none; }
-}
-@supports not (backdrop-filter: blur(1px)) {
-  #root .home-page :is(.cinema-card-image, .cinema-empty) { background: #0b2136; }
+  #root .prism-home :is(button, img, .cinema-card-play, .cinema-card-image) { transition: none; transform: none; }
 }

@@ -28,7 +28,6 @@
   .media-details-panel
 ) { position: relative; }
 :root[data-color-theme='classic'] :is(
-  .nav-list,
   .network-config-form-v2, .network-protocol-rail,
   .media-details-panel
 )::before {
@@ -44,8 +43,6 @@
   pointer-events: none;
   z-index: 2;
 }
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .nav-list,
-:root[data-color-theme='classic'] .shell.home-shell .sidebar .home-playback-status,
 :root[data-color-theme='classic'] :is(
   .network-config-form-v2, .network-protocol-rail, .media-details-panel,
   .audio-transport-controls
@@ -55,9 +52,7 @@
   :root[data-color-theme='classic']:not(.reduce-motion) .audio-play-control:active { translate: 0 1px; }
 }
 
-:root[data-color-theme='classic'] :is(.nav-list, .network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { opacity: .28; }
-:root[data-color-theme='classic'] .settings-switch { background: var(--surface2); }
-:root[data-color-theme='classic'] .settings-switch.on { background: var(--accent); }
+:root[data-color-theme='classic'] :is(.network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { opacity: .28; }
 :root[data-color-theme='classic'] .settings-segmented { background: color-mix(in srgb, var(--bg0) 60%, transparent); }
 :root[data-color-theme='classic'] :is(input, select, textarea) { color: var(--fg0); }
 :root[data-color-theme='classic'] input::placeholder { color: var(--fg3); opacity: 1; }
@@ -84,13 +79,5 @@
   }
 }
 @supports not (mask-composite: exclude) {
-  :root[data-color-theme='classic'] :is(.nav-list, .network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { display: none; }
-}
-
-/* The hero is part of the wallpaper, with no rectangular surface boundary. */
-:root[data-color-theme='classic'] .cinema-hero {
-  background: transparent;
-  border: 0;
-  outline: none;
-  box-shadow: none !important;
+  :root[data-color-theme='classic'] :is(.network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { display: none; }
 }

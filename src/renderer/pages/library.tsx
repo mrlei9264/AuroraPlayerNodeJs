@@ -1,5 +1,8 @@
+import { openTools } from '../shell/toolEvents'
+import { useSystemReducedMotion } from '../core/systemMotion'
+import { useVideoArtwork, changePoster, hasCustomPoster } from '../shared/videoArtwork'
+import { isPlaybackComplete } from '../../shared/playback'
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useId } from 'react'
-import { useReducedMotion } from 'motion/react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { p, useLibraryRuntime } from '../core/runtime'
 import { FilledIcon, Icon, type IconName } from '../core/icons'
@@ -10,16 +13,21 @@ import { INTERFACE_PREFERENCE_KEYS } from '../../shared/configuration'
 import { collectSimilarVideos } from './libraryCollections'
 import { AudioArtwork } from './mediaArtwork'
 import { FloatingMenu } from '../shared/floatingMenu'
-import { clearIdleThumbnails, ThumbnailImage } from '../shared/thumbnail'
+import { ThumbnailImage } from '../shared/thumbnail'
 import { useItemRevealAnimation } from '../shared/tabMotion'
 import { MediaFilterTabs } from '../shared/mediaFilterTabs'
 import { LiquidGlass } from '../shared/liquidGlass'
 import { CoverGenerationIndicator } from '../shared/coverGenerationIndicator'
 
 type MediaKind = 'video' | 'audio'
-type LibraryTab = 'all' | 'favorite' | MediaKind
+type LibraryTab = 'favorite' | MediaKind
 type SourceFilter = 'all' | 'local' | 'remote' | 'unavailable'
-type ViewMode = 'grid' | 'list'
+const VIEW_MODES = {
+  grid: { label: 'gridView', icon: 'grid', minWidth: 220, ratio: 16 / 9 },
+  poster: { label: 'posterView', icon: 'image', minWidth: 164, ratio: 2 / 3 },
+  list: { label: 'listView', icon: 'list', minWidth: 0, ratio: 1 }
+} as const
+type ViewMode = keyof typeof VIEW_MODES
 type SortBy = 'added' | 'played' | 'name' | 'size' | 'duration'
 type SortDirection = 'asc' | 'desc'
 
@@ -30,14 +38,14 @@ type LibraryCollectionPreference = { manual: ManualCollection[]; excludedAutoIds
 const LIBRARY_SORT_STORAGE_KEY = INTERFACE_PREFERENCE_KEYS.librarySort
 const LIBRARY_COLLECTION_STORAGE_KEY = INTERFACE_PREFERENCE_KEYS.libraryCollections
 const LIBRARY_VIEW_STORAGE_KEY = INTERFACE_PREFERENCE_KEYS.libraryView
-const LIBRARY_GRID_CARD_WIDTH = 220
+const POSTER_WIDTH_KEY = 'aurora.library.posterWidth.v1'
 const LIBRARY_GRID_COLUMN_GAP = 17
-const LIBRARY_GRID_SELECTION_GAP = 17
 const DEFAULT_LIBRARY_GRID_COLUMNS = 4
 
 function readLibraryViewMode(): ViewMode {
   try {
-    return window.localStorage.getItem(LIBRARY_VIEW_STORAGE_KEY) === 'list' ? 'list' : 'grid'
+    const value = window.localStorage.getItem(LIBRARY_VIEW_STORAGE_KEY)
+    return value === 'list' || value === 'poster' ? value : 'grid'
   } catch {
     return 'grid'
   }
@@ -119,6 +127,31 @@ type LibraryVirtualRow = {
   collectionChild?: boolean
   firstCollectionRow?: boolean
 }
+
+// Keep only the most recent view of an immutable snapshot. A new library
+// array or new filter invalidates its derived sort, groups and layout together.
+function lastView<Input extends object, Output>() {
+  const cache = new WeakMap<Input, { key: string; value: Output }>()
+  return (input: Input, key: string, build: () => Output): Output => {
+    const prior = cache.get(input)
+    if (prior?.key === key) return prior.value
+    const value = build()
+    cache.set(input, {key, value})
+    return value
+  }
+}
+
+type CardIndex = {
+  cards: LibraryCardData[]
+  libraryStats: { total: number; favorites: number; videos: number; audios: number }
+}
+const cardIndex = lastView<MediaItem[], CardIndex>()
+const cardFor = lastView<MediaItem, LibraryCardData>()
+const filteredCards = lastView<LibraryCardData[], LibraryCardData[]>()
+const groupedEntries = lastView<LibraryCardData[], LibraryDisplayEntry[]>()
+const gridRows = lastView<LibraryDisplayEntry[], LibraryVirtualRow[]>()
+const cardIds = lastView<LibraryCardData[], number[]>()
+let lastGrid = { viewport: 0, width: 0 }
 
 function displayEntryKey(entry: LibraryDisplayEntry): string {
   return entry.type === 'item' ? `item-${entry.card.item.id}` : `collection-${entry.id}`
@@ -257,10 +290,9 @@ function LibraryToolbarMenu({ label, icon, active = false, options }: {
 function readBrowsePreference(): { kind: LibraryTab; query: string; source: SourceFilter; grouped: boolean } {
   try {
     const value = JSON.parse(window.sessionStorage.getItem(INTERFACE_PREFERENCE_KEYS.libraryBrowse) || '{}')
-    const storedKind = ['all', 'video', 'audio', 'favorite'].includes(value.kind) ? value.kind as LibraryTab : 'video'
+    const storedKind: LibraryTab = value.kind === 'audio' || value.kind === 'favorite' ? value.kind : 'video'
     return {
-      // “All files” remains an internal filter for locating the current item, but is no longer a visible tab.
-      kind: storedKind === 'all' ? 'video' : storedKind,
+      kind: storedKind,
       query: typeof value.query === 'string' ? value.query : '',
       source: ['all', 'local', 'remote', 'unavailable'].includes(value.source) ? value.source : 'all',
       grouped: value.grouped === true
@@ -269,7 +301,7 @@ function readBrowsePreference(): { kind: LibraryTab; query: string; source: Sour
 }
 
 function LibraryPageView() {
-  const { t, settings, library, currentMediaId, play, addMediaDialog, enqueue, toggleFavorite, setFavorites, removeMedia, confirm, prompt, openPath, openCtxMenu, navigate, addFolderDialog, toast } = useLibraryRuntime()
+  const { t, settings, library, currentMediaId, play, addMediaDialog, toggleFavorite, setFavorites, removeMedia, confirm, prompt, openPath, openCtxMenu, navigate, addFolderDialog, toast } = useLibraryRuntime()
   const locale = settings?.language === 'zh' ? 'zh-CN' : 'en-US'
   const [availabilityRefreshing, setAvailabilityRefreshing] = useState(false)
   const refreshAvailability = useCallback(async (includeRemote = true) => {
@@ -278,7 +310,7 @@ function LibraryPageView() {
     catch { toast('error', settings.language === 'zh' ? '无法检查文件状态，请重试' : 'Unable to check file availability') }
     finally { setAvailabilityRefreshing(false) }
   }, [settings.language, toast])
-  const systemReducedMotion = useReducedMotion()
+  const systemReducedMotion = useSystemReducedMotion()
   const reduceMotion = settings.reducedMotion || systemReducedMotion
   const [initialBrowse] = useState(readBrowsePreference)
   const [initialScroll] = useState(() => {
@@ -311,6 +343,19 @@ function LibraryPageView() {
   }, [searchOpen])
   const selectionAnchorRef = useRef<number | null>(null)
   const [view, setView] = useState<ViewMode>(readLibraryViewMode)
+  const [posterWidth, setPosterWidth] = useState(() => {
+    try {
+      const width = Number(window.localStorage.getItem(POSTER_WIDTH_KEY))
+      if (width >= 148 && width <= 268) return width
+    } catch { /* Use the default when storage is disabled. */ }
+    return Number(VIEW_MODES.poster.minWidth)
+  })
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try { window.localStorage.setItem(POSTER_WIDTH_KEY, String(posterWidth)) } catch { /* Session only */ }
+    }, 180)
+    return () => clearTimeout(timer)
+  }, [posterWidth])
   const [sortPreference, setSortPreference] = useState<LibrarySortPreference>(readLibrarySortPreference)
   const [expandedCollections, setExpandedCollections] = useState<Set<string>>(() => new Set())
   const [collectionPreference, setCollectionPreference] = useState<LibraryCollectionPreference>(readLibraryCollectionPreference)
@@ -321,7 +366,13 @@ function LibraryPageView() {
   const gridRef = useRef<HTMLDivElement>(null)
   const viewAnchorMediaIdRef = useRef<number | null>(null)
   const locatedMediaIdRef = useRef<number | null>(null)
-  const [gridWidth, setGridWidth] = useState(0)
+  const [gridWidth, setGridWidth] = useState(() => lastGrid.viewport === window.innerWidth ? lastGrid.width : 0)
+  const [entering, setEntering] = useState(() => !reduceMotion && library.length > 100)
+  useEffect(() => {
+    if (!entering) return
+    const timer = window.setTimeout(() => setEntering(false), 220)
+    return () => window.clearTimeout(timer)
+  }, [entering])
   const [gridScrollMargin, setGridScrollMargin] = useState(0)
   const { sortBy, sortDirection } = sortPreference
 
@@ -330,9 +381,10 @@ function LibraryPageView() {
   }, [kind, query, source, grouped])
 
   useEffect(() => {
+    if (previousFiltersRef.current === filterSignature) return
     setSelectedMediaIds(new Set())
     selectionAnchorRef.current = null
-    if (previousFiltersRef.current !== filterSignature) scrollRef.current?.scrollTo({ top: 0 })
+    scrollRef.current?.scrollTo({ top: 0 })
     previousFiltersRef.current = filterSignature
   }, [filterSignature])
 
@@ -376,17 +428,19 @@ function LibraryPageView() {
   }, [collectionPreference])
 
   useEffect(() => {
-    const available = new Set(library.map((item) => item.id))
     setSelectedMediaIds((current) => {
+      if (!current.size) return current
+      const available = new Set(library.map((item) => item.id))
       const next = new Set([...current].filter((id) => available.has(id)))
       return next.size === current.size ? current : next
     })
-    setCollectionPreference((current) => pruneCollectionPreference(current, library))
-  }, [library])
+    if (entering) return
+    setCollectionPreference((current) => current.manual.length || current.excludedAutoIds.length ? pruneCollectionPreference(current, library) : current)
+  }, [library, entering])
 
-  const { cards, libraryStats } = useMemo(() => {
+  const { cards, libraryStats } = useMemo(() => cardIndex(library, locale, () => {
     const cards: LibraryCardData[] = []
-    const stats = { total: 0, favorites: 0, videos: 0, audios: 0, totalDuration: 0 }
+    const stats = { total: 0, favorites: 0, videos: 0, audios: 0 }
     const unknownArtist = t('unknownArtist')
     const videoLabel = t('video')
     const hourLabel = t('shortHour')
@@ -398,27 +452,26 @@ function LibraryPageView() {
       stats.favorites += item.favorite ? 1 : 0
       stats.audios += item.isAudio ? 1 : 0
       stats.videos += item.isAudio ? 0 : 1
-      stats.totalDuration += Math.max(0, item.duration || 0)
-      cards.push({
+      cards.push(cardFor(item, locale, () => ({
         kind,
         item,
         title: displayMediaTitle(item.title, item.fileName),
         artwork: item.coverPath ? coverUrl(item.coverPath) : null,
         overlayDuration: formatOverlayDuration(item.duration),
         metadata: metadataFor(item, unknownArtist, videoLabel, hourLabel, minuteLabel)
-      })
+      })))
     }
     return { cards, libraryStats: stats }
-  }, [library, t])
+  }), [library, locale, t])
 
   const deferredQuery = useDeferredValue(query)
   useItemRevealAnimation(JSON.stringify([kind, source, deferredQuery, grouped, view, sortBy, sortDirection]), !!reduceMotion, gridRef)
   const collator = useMemo(() => new Intl.Collator(locale, { numeric: true, sensitivity: 'base' }), [locale])
 
-  const visibleCards = useMemo(() => {
+  const visibleCards = useMemo(() => filteredCards(cards, JSON.stringify([kind,source,deferredQuery,sortBy,sortDirection]), () => {
     const terms = deferredQuery.trim().toLocaleLowerCase(locale).split(/\s+/).filter(Boolean)
     const filtered = cards.filter((card) => {
-      if (kind !== 'all' && (kind === 'favorite' ? !card.item.favorite : card.kind !== kind)) return false
+      if (kind === 'favorite' ? !card.item.favorite : card.kind !== kind) return false
       if (source === 'local' && card.item.protocol !== 'local') return false
       if (source === 'remote' && card.item.protocol === 'local') return false
       if (source === 'unavailable' && card.item.sourceAvailable) return false
@@ -445,9 +498,9 @@ function LibraryPageView() {
       if (comparison === 0) comparison = left.item.id - right.item.id
       return comparison * direction
     })
-  }, [cards, kind, source, locale, deferredQuery, sortBy, sortDirection, collator])
+  }), [cards, kind, source, locale, deferredQuery, sortBy, sortDirection, collator])
 
-  const displayEntries = useMemo<LibraryDisplayEntry[]>(() => {
+  const displayEntries = useMemo(() => groupedEntries(visibleCards, grouped && !deferredQuery.trim() ? JSON.stringify(collectionPreference) : 'flat', () => {
     if (!grouped || deferredQuery.trim()) return visibleCards.map((card) => ({ type: 'item', card }))
     const cardById = new Map(visibleCards.map((card) => [card.item.id, card]))
     const manualCollections = collectionPreference.manual.map((collection) => ({
@@ -479,17 +532,18 @@ function LibraryPageView() {
       }
     }
     return entries
-  }, [collectionPreference, visibleCards, grouped, deferredQuery])
+  }), [collectionPreference, visibleCards, grouped, deferredQuery])
 
-  const gridColumnGap = selectionMode ? LIBRARY_GRID_SELECTION_GAP : LIBRARY_GRID_COLUMN_GAP
-  const measuredGridWidth = gridWidth > 0
-    ? gridWidth
-    : LIBRARY_GRID_CARD_WIDTH * DEFAULT_LIBRARY_GRID_COLUMNS + gridColumnGap * (DEFAULT_LIBRARY_GRID_COLUMNS - 1)
+  const gridColumnGap = LIBRARY_GRID_COLUMN_GAP
+  const mode = VIEW_MODES[view]
+  const cardWidth = Math.round((view === 'poster' ? posterWidth : mode.minWidth) * Math.max(1, settings.fontSize / 14))
+  const measuredGridWidth = gridWidth || (cardWidth + gridColumnGap) * DEFAULT_LIBRARY_GRID_COLUMNS - gridColumnGap
   const columnCount = view === 'list'
     ? 1
-    : Math.min(DEFAULT_LIBRARY_GRID_COLUMNS, Math.max(1, Math.floor((measuredGridWidth + gridColumnGap) / (LIBRARY_GRID_CARD_WIDTH + gridColumnGap))))
+    : Math.max(1, Math.floor((measuredGridWidth + gridColumnGap) / (cardWidth + gridColumnGap)))
   const virtualRows = useMemo(
-    () => buildVirtualRows(displayEntries, columnCount, expandedCollections),
+    () => gridRows(displayEntries, JSON.stringify([columnCount,...expandedCollections]), () =>
+      buildVirtualRows(displayEntries, columnCount, expandedCollections)),
     [columnCount, displayEntries, expandedCollections]
   )
   const estimateRowSize = useCallback((index: number) => {
@@ -499,11 +553,11 @@ function LibraryPageView() {
     if (view === 'list') {
       return 80 + inset + (row?.collectionChild ? 2 : 0)
     }
-    const rowGap = 0
-    const cardHeight = ((measuredGridWidth - gridColumnGap * (columnCount - 1)) / columnCount) * (9 / 16) + 100
-    return cardHeight + rowGap + inset
-  }, [columnCount, gridWidth, measuredGridWidth, gridColumnGap, selectionMode, view, virtualRows])
-  const getVirtualRowKey = useCallback((index: number) => virtualRows[index]?.key ?? index, [virtualRows])
+    const cardHeight = ((measuredGridWidth - gridColumnGap * (columnCount - 1)) / columnCount) / mode.ratio + 100
+    return cardHeight + inset
+  }, [columnCount, measuredGridWidth, gridColumnGap, mode.ratio, view, virtualRows])
+  // Different layouts can contain identical IDs but have very different row heights.
+  const getVirtualRowKey = useCallback((index: number) => `${view}:${columnCount}:${virtualRows[index]?.key ?? index}`, [view, columnCount, virtualRows])
   const rowVirtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     count: virtualRows.length,
     initialOffset: initialScroll,
@@ -514,7 +568,7 @@ function LibraryPageView() {
     getScrollElement: () => scrollRef.current,
     estimateSize: estimateRowSize,
     getItemKey: getVirtualRowKey,
-    overscan: view === 'list' ? 8 : 3,
+    overscan: entering ? 0 : view === 'list' ? 8 : 3,
     scrollMargin: gridScrollMargin
   })
 
@@ -525,12 +579,12 @@ function LibraryPageView() {
   useLayoutEffect(() => {
     // The virtualizer keeps measured sizes by key across filters and layouts.
     // Retain only keys in this data set, rather than every historical grouping.
-    const keys = new Set(virtualRows.map((row) => row.key))
+    if (!rowVirtualizer.itemSizeCache.size) return
+    const keys = new Set(virtualRows.map((_, index) => getVirtualRowKey(index)))
     for (const key of rowVirtualizer.itemSizeCache.keys()) {
       if (typeof key !== 'string' || !keys.has(key)) rowVirtualizer.itemSizeCache.delete(key)
     }
-  }, [rowVirtualizer, virtualRows])
-  useEffect(() => () => { queueMicrotask(clearIdleThumbnails) }, [filterSignature, grouped, view])
+  }, [getVirtualRowKey, rowVirtualizer, virtualRows])
 
   useLayoutEffect(() => {
     const page = scrollRef.current
@@ -538,6 +592,7 @@ function LibraryPageView() {
     if (!page || !grid) return
     const updateLayout = () => {
       const nextWidth = grid.clientWidth
+      if (nextWidth) lastGrid = { viewport: window.innerWidth, width: nextWidth }
       const nextMargin = grid.getBoundingClientRect().top - page.getBoundingClientRect().top + page.scrollTop
       setGridWidth((current) => Math.abs(current - nextWidth) > 0.5 ? nextWidth : current)
       setGridScrollMargin((current) => Math.abs(current - nextMargin) > 0.5 ? nextMargin : current)
@@ -557,18 +612,18 @@ function LibraryPageView() {
       : !row.expanded && entry.cards.some((card) => card.item.id === mediaId)))
     viewAnchorMediaIdRef.current = null
     if (rowIndex >= 0) rowVirtualizer.scrollToIndex(rowIndex, { align: 'center' })
-  }, [rowVirtualizer, view, virtualRows])
+  }, [rowVirtualizer, view, posterWidth, virtualRows])
 
-  const currentMedia = currentMediaId == null ? null : library.find((item) => item.id === currentMediaId) ?? null
+  const currentMedia = useMemo(() => currentMediaId == null ? null : library.find((item) => item.id === currentMediaId) ?? null, [library, currentMediaId])
   const currentMediaKind: MediaKind | null = currentMedia && !currentMedia.isImage ? (currentMedia.isAudio ? 'audio' : 'video') : null
+  const [locateRequested, setLocateRequested] = useState(false)
   const currentMediaRowIndex = useMemo(() => {
-    if (currentMediaId == null) return -1
+    if (!locateRequested || currentMediaId == null) return -1
     return virtualRows.findIndex((row) => row.entries.some(({ entry }) => entry.type === 'item'
       ? entry.card.item.id === currentMediaId
       : !row.expanded && entry.cards.some((card) => card.item.id === currentMediaId)))
-  }, [currentMediaId, virtualRows])
+  }, [currentMediaId, virtualRows, locateRequested])
 
-  const [locateRequested, setLocateRequested] = useState(false)
   const locateCurrent = () => {
     locatedMediaIdRef.current = null
     setQuery('')
@@ -603,15 +658,14 @@ function LibraryPageView() {
     }
   }, [locateRequested, currentMediaId, currentMediaKind, currentMediaRowIndex, displayEntries, expandedCollections, kind, source, query, reduceMotion, rowVirtualizer])
 
-  const visibleMediaIds = useMemo(() => visibleCards.map((card) => card.item.id), [visibleCards])
+  const visibleMediaIds = useMemo(() => cardIds(visibleCards, 'ids', () => visibleCards.map((card) => card.item.id)), [visibleCards])
   const allVisibleSelected = visibleMediaIds.length > 0 && visibleMediaIds.every((id) => selectedMediaIds.has(id))
   useEffect(() => {
     try { window.localStorage.setItem(LIBRARY_VIEW_STORAGE_KEY, view) } catch { void 0 }
   }, [view])
 
 
-  const switchLibraryView = (nextView: ViewMode) => {
-    if (nextView === view) return
+  const rememberVisibleItem = () => {
     const page = scrollRef.current
     const viewportCenter = (page?.scrollTop ?? 0) + (page?.clientHeight ?? 0) / 2
     const virtualItems = rowVirtualizer.getVirtualItems()
@@ -621,10 +675,15 @@ function LibraryPageView() {
     }
     const anchorEntry = anchor ? virtualRows[anchor.index]?.entries[0]?.entry : null
     viewAnchorMediaIdRef.current = anchorEntry?.type === 'item' ? anchorEntry.card.item.id : anchorEntry?.cards[0]?.item.id ?? null
+  }
+
+  const switchLibraryView = (nextView: ViewMode) => {
+    if (nextView === view) return
+    rememberVisibleItem()
     setView(nextView)
   }
 
-  const filesTitle = kind === 'video' ? t('videoFiles') : kind === 'audio' ? t('audioFiles') : kind === 'favorite' ? t('favorites') : t('allFiles')
+  const filesTitle = kind === 'video' ? t('videoFiles') : kind === 'audio' ? t('audioFiles') : t('favorites')
   const checkFilesLabel = settings.language === 'zh' ? (availabilityRefreshing ? '检查中…' : '检查文件') : (availabilityRefreshing ? 'Checking…' : 'Check files')
 
   const openCard = (card: LibraryCardData, event?: React.MouseEvent) => {
@@ -706,6 +765,14 @@ function LibraryPageView() {
     })
   }
 
+  const updatePoster = async (id: number, action: 'choose' | 'reset') => {
+    try {
+      if (await changePoster(id, action)) toast('info', t(action === 'choose' ? 'posterSaved' : 'posterRestored'))
+    } catch {
+      toast('error', t(action === 'choose' ? 'posterFailed' : 'libraryActionFailed'))
+    }
+  }
+
   const openCardMenu = (event: React.MouseEvent, card: LibraryCardData) => {
     event.preventDefault()
     event.stopPropagation()
@@ -716,9 +783,12 @@ function LibraryPageView() {
       { divider: true },
       { label: t('play'), icon: 'play', onSelect: () => void play([item.id], 0) },
       { label: t('mediaInfo'), icon: 'info', onSelect: () => navigate({ section: 'library', mediaId: item.id }) },
-      { label: t('addToQueue'), icon: 'playlist', disabled: !item.sourceAvailable, onSelect: () => void enqueue([item.id]) },
+      { label: t('edit'), icon: 'edit', onSelect: () => openTools('edit',[item.id]) },
+      { label: t('addToPlaylist'), icon: 'playlist', onSelect: () => openTools('add',[item.id]) },
       { label: item.favorite ? t('unfavorite') : t('favorite'), icon: 'heart', checked: item.favorite, onSelect: () => toggleFavorite(item.id) },
       { divider: true },
+      ...(!item.isAudio ? [{ label: t('choosePoster'), icon: 'image' as const, onSelect: () => void updatePoster(item.id, 'choose') }] : []),
+      ...(hasCustomPoster(item.id) ? [{ label: t('resetPoster'), icon: 'refresh' as const, onSelect: () => void updatePoster(item.id, 'reset') }] : []),
       ...(!item.isAudio ? [{ label: t('regenerateCover'), icon: 'refresh' as const, disabled: !item.sourceAvailable, onSelect: () => void p(I.probeRegenerateCover, item.id) }] : []),
       { label: t('revealFile'), icon: 'folder', disabled: item.protocol !== 'local' || !item.sourceAvailable, onSelect: () => void openPath(item.url) },
       { divider: true },
@@ -746,12 +816,7 @@ function LibraryPageView() {
         disabled: playableIds.length === 0,
         onSelect: () => void play(playableIds, 0)
       },
-      {
-        label: t('addToQueue'),
-        icon: 'playlist',
-        disabled: playableIds.length === 0,
-        onSelect: () => void enqueue(playableIds)
-      },
+      { label: t('addToPlaylist'), icon: 'playlist', onSelect: () => openTools('add',collectionIds) },
       {
         label: expandedCollections.has(collection.id) ? t('collapseCollection') : t('expandCollection'),
         icon: expandedCollections.has(collection.id) ? 'chevronUp' : 'chevronDown',
@@ -775,9 +840,15 @@ function LibraryPageView() {
     ])
   }
 
-  const selectedCards = useMemo(() => visibleCards.filter((card) => selectedMediaIds.has(card.item.id)), [selectedMediaIds, visibleCards])
+  const selectedCards = useMemo(() => !selectedMediaIds.size ? [] : visibleCards.filter((card) => selectedMediaIds.has(card.item.id)), [selectedMediaIds, visibleCards])
   const allSelectedFavorite = selectedCards.length > 0 && selectedCards.every((card) => card.item.favorite)
-  const resetFilters = () => { setKind('video'); setQuery(''); setSource('all') }
+  const resetFilters = () => {
+    if (kind === 'favorite' || !(kind === 'video' ? libraryStats.videos : libraryStats.audios)) {
+      setKind(libraryStats.videos ? 'video' : 'audio')
+    }
+    setQuery('')
+    setSource('all')
+  }
   const removeSelected = async () => {
     const ids = selectedCards.map((card) => card.item.id)
     if (!ids.length || busy || cleaningMissing) return
@@ -827,7 +898,16 @@ function LibraryPageView() {
 
   return (
     <main ref={pageRef} className={`library-page library-workspace ${reduceMotion ? 'is-reduced' : ''}`} aria-label={t('libraryTitle')} onKeyDown={handleKeys} tabIndex={-1}>
-      <header className="prism-page-heading"><h1>{t('libraryTitle')}</h1></header>
+      <header className="prism-page-heading library-heading">
+        <h1>{t('libraryTitle')}</h1>
+        {view === 'poster' && (
+          <label className="poster-size">
+            {t('posterSize')}
+            <input type="range" min={148} max={268} step={4} value={posterWidth}
+              onKeyDown={event => event.stopPropagation()} onChange={event => { rememberVisibleItem(); setPosterWidth(Number(event.target.value)) }} />
+          </label>
+        )}
+      </header>
       <section className="library-files" aria-label={filesTitle}>
         <div className="library-files-head library-toolbar">
           <div className="library-organize-row">
@@ -849,6 +929,7 @@ function LibraryPageView() {
               ? <span className="library-toolbar-hint is-results" aria-live="polite">{t('libraryResults', { count: visibleCards.length.toLocaleString(locale) })}</span>
               : <button type="button" className="library-toolbar-info" data-tooltip={t('libraryBrowseHint')} aria-label={t('libraryBrowseHint')}><Icon name="info" size={16} /></button>)}
             <div className="library-toolbar-actions" role="group" aria-label={t('libraryActions')}>
+              <button className="library-action icon" aria-label={t('playlists')} data-tooltip={t('playlists')} onClick={()=>navigate({section:'playlists'})}><Icon name="playlist" size={17}/></button>
               <LiquidGlass pane />
               <button ref={searchToggleRef} type="button" className="library-action icon" onClick={openSearch} aria-label={t('search')} data-tooltip={t('search')} aria-expanded={searchOpen}><Icon name="search" size={17} /></button>
               <LibraryToolbarMenu label={t('addMedia')} icon="plus" options={[
@@ -876,8 +957,8 @@ function LibraryPageView() {
                 { label: t('sortAscending'), icon: 'up', role: 'menuitemradio', checked: sortDirection === 'asc', divider: true, onSelect: () => setSortPreference((current) => ({ ...current, sortDirection: 'asc' })) },
                 { label: t('sortDescending'), icon: 'down', role: 'menuitemradio', checked: sortDirection === 'desc', onSelect: () => setSortPreference((current) => ({ ...current, sortDirection: 'desc' })) }
               ]} />
-              <LibraryToolbarMenu label={`${t('viewMode')}: ${t(view === 'grid' ? 'gridView' : 'listView')}${grouped ? ` · ${t('libraryGroup')}` : ''}`} icon={view} active={grouped} options={[
-                ...(['grid', 'list'] as const).map((mode) => ({ label: t(mode === 'grid' ? 'gridView' : 'listView'), icon: mode, role: 'menuitemradio' as const, checked: view === mode, onSelect: () => switchLibraryView(mode) })),
+              <LibraryToolbarMenu label={`${t('viewMode')}: ${t(mode.label)}${grouped ? ` · ${t('libraryGroup')}` : ''}`} icon={mode.icon} active={grouped} options={[
+                ...(Object.keys(VIEW_MODES) as ViewMode[]).map((mode) => ({ label: t(VIEW_MODES[mode].label), icon: VIEW_MODES[mode].icon, role: 'menuitemradio' as const, checked: view === mode, onSelect: () => switchLibraryView(mode) })),
                 { label: t('libraryGroup'), icon: 'library', role: 'menuitemcheckbox', checked: grouped, disabled: !!query.trim(), hint: query.trim() ? t('librarySearchUngrouped') : t('libraryGroupHint'), divider: true, onSelect: () => setGrouped(!grouped) }
               ]} />
               <span className="library-toolbar-actions-divider" aria-hidden="true" />
@@ -898,6 +979,7 @@ function LibraryPageView() {
           {selectionMode ? (
             <div className="library-batch-actions" role="group" aria-label={t('selectedCount', { count: selectedCards.length })}>
               <button type="button" className="library-action" disabled={!visibleMediaIds.length} onClick={toggleSelectAll}><Icon name={allVisibleSelected ? 'close' : 'check'} size={16} />{allVisibleSelected ? t('deselectAll') : t('selectAll')}</button>
+              <button className="library-action icon" disabled={!selectedCards.length} aria-label={t('addToPlaylist')} data-tooltip={t('addToPlaylist')} onClick={()=>openTools('add', selectedCards.map(card=>card.item.id))}><Icon name="playlist" size={16}/></button>
               <span aria-live="polite">{t('selectedCount', { count: selectedCards.length })}</span>
               <button type="button" className="library-action" disabled={!selectedCards.length} onClick={() => void setFavorites(selectedCards.map((card) => card.item.id), !allSelectedFavorite).catch(() => toast('error', t('libraryActionFailed')))}><Icon name="heart" size={16} />{allSelectedFavorite ? t('unfavorite') : t('favorite')}</button>
               <button type="button" className="library-action" disabled={selectedCards.length < 2} onClick={() => void createCollection()}><Icon name="library" size={16} />{t('combineAsCollection')}</button>
@@ -909,11 +991,12 @@ function LibraryPageView() {
         {visibleCards.length > 0 ? (
           <div
             ref={gridRef}
-            className={`library-file-grid ${view === 'list' ? 'list-view' : ''} ${selectionMode ? 'selection-mode' : ''}`}
+            className={`library-file-grid ${view === 'list' ? 'list-view' : view === 'poster' ? 'poster-view' : ''} ${selectionMode ? 'selection-mode' : ''}`}
             style={{
               height: `${rowVirtualizer.getTotalSize()}px`,
               '--library-columns': columnCount,
-              '--library-card-size': `${LIBRARY_GRID_CARD_WIDTH}px`
+              '--library-card-size': `${cardWidth}px`,
+              '--library-art-ratio': mode.ratio
             } as React.CSSProperties}
           >
             {rowVirtualizer.getVirtualItems().map((virtualRow) => {
@@ -937,9 +1020,10 @@ function LibraryPageView() {
                         style={{ '--library-entry-index': Math.min(index, 8) } as React.CSSProperties}
                       >
                         {entry.type === 'item' ? (
-                          <LibraryFileCard card={entry.card} current={entry.card.item.id === currentMediaId} selected={selectedMediaIds.has(entry.card.item.id)} selectionMode={selectionMode} onToggleFavorite={() => void toggleFavorite(entry.card.item.id)} onOpen={(event) => openCard(entry.card, event)} onContextMenu={(event) => openCardMenu(event, entry.card)} />
+                          <LibraryFileCard poster={view === 'poster'} card={entry.card} current={entry.card.item.id === currentMediaId} selected={selectedMediaIds.has(entry.card.item.id)} selectionMode={selectionMode} onToggleFavorite={() => void toggleFavorite(entry.card.item.id)} onOpen={(event) => openCard(entry.card, event)} onContextMenu={(event) => openCardMenu(event, entry.card)} />
                         ) : (
                           <LibraryCollectionCard
+                            poster={view === 'poster' && !expanded}
                             collection={entry}
                             expanded={expanded}
                             onToggle={() => toggleCollection(entry.id)}
@@ -981,6 +1065,7 @@ function LibraryPageView() {
 export const LibraryPage = React.memo(LibraryPageView)
 
 function LibraryCollectionCard({
+  poster,
   collection,
   expanded,
   onToggle,
@@ -994,6 +1079,7 @@ function LibraryCollectionCard({
   expandLabel,
   collapseLabel
 }: {
+  poster: boolean
   collection: Extract<LibraryDisplayEntry, { type: 'collection' }>
   expanded: boolean
   onToggle: () => void
@@ -1023,7 +1109,7 @@ function LibraryCollectionCard({
           <span className="library-collection-art">
             {previewCards.map((card, index) => (
               <span className="library-collection-preview" key={card.item.id} style={{ '--preview-index': index } as React.CSSProperties}>
-                {card.kind === 'audio' ? <AudioArtwork artwork={card.artwork} seed={card.item.id} thumbnail /> : card.artwork ? <ThumbnailImage src={card.artwork} alt="" loading="lazy" decoding="async" fetchPriority="low" /> : <span className="media-artwork-fallback compact"><Icon name="video" size={30} /></span>}
+                {card.kind === 'audio' ? <AudioArtwork artwork={card.artwork} seed={card.item.id} thumbnail /> : <VideoThumbnail card={card} poster={poster} />}
                 {card.kind === 'video' && <CoverGenerationIndicator mediaId={card.item.id} compact />}
               </span>
             ))}
@@ -1046,7 +1132,18 @@ function LibraryCollectionCard({
   )
 }
 
-function LibraryFileCard({ card, current, selected, selectionMode, onToggleFavorite, onOpen, onContextMenu }: {
+function VideoThumbnail({ card, poster }: { card: LibraryCardData; poster: boolean }) {
+  const art = useVideoArtwork(card.item, 220)
+  const preferred = poster ? art.poster : art.fanart
+  const [failed, setFailed] = useState<string[]>([])
+  const src = preferred && !failed.includes(preferred) ? preferred : card.artwork
+  return src && !failed.includes(src)
+    ? <ThumbnailImage src={src} alt="" loading="lazy" decoding="async" fetchPriority="low" onDecodeError={() => setFailed(previous => [...previous, src])} />
+    : <span className="media-artwork-fallback compact"><Icon name="video" size={31} /></span>
+}
+
+function LibraryFileCard({ poster, card, current, selected, selectionMode, onToggleFavorite, onOpen, onContextMenu }: {
+  poster: boolean
   card: LibraryCardData
   current: boolean
   selected: boolean
@@ -1065,12 +1162,15 @@ function LibraryFileCard({ card, current, selected, selectionMode, onToggleFavor
     <div className={`library-file-card ${card.kind} ${selected ? 'selected' : ''} ${current ? 'is-current' : ''} ${!card.item.sourceAvailable ? 'is-unavailable' : ''}`} data-media-id={card.item.id} onContextMenu={onContextMenu}>
       <button type="button" className="library-file-open" onClick={onOpen} aria-label={`${selectionMode ? t('selectItem') : t('play')}: ${card.title}`} aria-current={current ? 'true' : undefined} aria-pressed={selectionMode ? selected : undefined}>
         <span className={`library-file-art ${card.kind === 'audio' ? 'audio-art' : ''}`}>
-          {card.kind === 'audio' ? <AudioArtwork artwork={card.artwork} seed={card.item.id} thumbnail /> : card.artwork ? <ThumbnailImage src={card.artwork} alt="" loading="lazy" decoding="async" fetchPriority="low" /> : <span className="media-artwork-fallback compact"><Icon name="video" size={31} /></span>}
+          {card.kind === 'audio' ? <AudioArtwork artwork={card.artwork} seed={card.item.id} thumbnail /> : <VideoThumbnail card={card} poster={poster} />}
           {card.kind === 'video' && <CoverGenerationIndicator mediaId={card.item.id} />}
           {!selectionMode && card.item.sourceAvailable && <span className="library-card-play"><Icon name="play" size={23} /></span>}
           {card.overlayDuration && <span className="library-file-duration">{card.overlayDuration}</span>}
           {selectionMode && <span className="library-card-selection"><Icon name="check" size={14} /></span>}
           {!selectionMode && current && <span className="library-playback-badge">{t('libraryPlaying')}</span>}
+          {!selectionMode && !current && card.kind === 'video' && isPlaybackComplete(card.item) && (
+            <span className="library-playback-badge watched"><Icon name="check" size={13} />{t('watched')}</span>
+          )}
           {progress > 0 && <span className="library-card-progress"><span style={{ width: `${progress}%` }} /></span>}
         </span>
         <span className="library-file-copy">

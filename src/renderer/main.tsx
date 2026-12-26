@@ -20,7 +20,9 @@ import './styles/network-browser.css'
 import './styles/tooltip.css'
 import '@glass-sdk/liquid-glass/styles.css'
 import './styles/liquid-glass.css'
+import './styles/workspaces.css'
 import './styles/notifications.css'
+import './styles/tools.css'
 
 defineMpvVideoElement()
 

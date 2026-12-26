@@ -30,7 +30,8 @@
     "delta:create": "node scripts/tool.mjs delta create",
     "delta:apply": "node scripts/tool.mjs delta apply",
     "release": "node scripts/tool.mjs release prepare",
-    "release:publish": "node scripts/tool.mjs release publish"
+    "release:publish": "node scripts/tool.mjs release publish",
+    "test": "node --test scripts/regression.test.mjs"
   },
   "dependencies": {
     "@emotion/is-prop-valid": "^1.4.0",
@@ -48,7 +49,6 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "smb2": "^0.2.11",
-    "sql.js": "^1.14.1",
     "ssh2-sftp-client": "^12.1.1",
     "webdav": "^5.10.0"
   },

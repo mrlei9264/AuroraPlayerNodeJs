@@ -1,7 +1,7 @@
-import { STARLIGHT_THEME } from '../../shared/colorThemes'
+import type { ColorThemeDefinition } from '../../shared/colorThemes'
 import { createStartupLogo, STARTUP_LOGO_SIZE } from './startupLogo'
 
-export const STARTUP_SCENE_MS = 7250
+export const STARTUP_SCENE_MS = 4000
 
 const TITLE_WIDTH = 1000
 const TITLE_HEIGHT = 176
@@ -11,14 +11,6 @@ const TITLE_BREAK_END = 4.46
 const MARK_GATHER_START = 5.13
 const SPARK_X = -447
 const SPARK_Y = 62
-const PARTICLE_COLORS = [
-  STARLIGHT_THEME.end,
-  STARLIGHT_THEME.palette.fg0,
-  STARLIGHT_THEME.start,
-  '#325ee9',
-  '#23bfff',
-  '#ffe0b2',
-]
 const PARTICLE_OPACITIES = [.16, .35, .65, .95]
 const TAU = Math.PI * 2
 
@@ -58,7 +50,7 @@ function makeRandom() {
   }
 }
 
-function createTitle(text: string, font: string, random: () => number) {
+function createTitle(text: string, font: string, random: () => number, theme: ColorThemeDefinition) {
   const plate = document.createElement('canvas')
   plate.width = TITLE_WIDTH
   plate.height = TITLE_HEIGHT
@@ -85,11 +77,10 @@ function createTitle(text: string, font: string, random: () => number) {
   context.translate(centerX, centerY)
   context.scale(scale, scale)
   const gradient = context.createLinearGradient(0, -inkHeight / 2, 0, inkHeight / 2)
-  gradient.addColorStop(0, STARLIGHT_THEME.end)
-  gradient.addColorStop(.28, STARLIGHT_THEME.palette.fg1)
-  gradient.addColorStop(.59, '#5979b9')
-  gradient.addColorStop(.87, '#284caa')
-  gradient.addColorStop(1, STARLIGHT_THEME.start)
+  gradient.addColorStop(0, theme.end)
+  gradient.addColorStop(.28, theme.palette.fg1)
+  gradient.addColorStop(.59, theme.palette.fg3)
+  gradient.addColorStop(1, theme.start)
   context.fillStyle = gradient
   context.fillText(text, textX, baseline)
 
@@ -105,17 +96,18 @@ function createTitle(text: string, font: string, random: () => number) {
 
   context.globalCompositeOperation = 'destination-over'
   context.shadowBlur = 17
-  context.shadowColor = '#7289c4'
+  context.shadowColor = theme.start
   context.fillText(text, textX, baseline)
   return { plate, masked, mask, points }
 }
 
-function createParticleLayer(context: CanvasRenderingContext2D) {
+function createParticleLayer(context: CanvasRenderingContext2D, theme: ColorThemeDefinition) {
+  const colors = [theme.end, theme.palette.fg0, theme.start, theme.palette.fg3, theme.start, theme.palette.fg1]
   let paths: Path2D[][] = []
 
   return {
     begin() {
-      paths = PARTICLE_COLORS.map(() => PARTICLE_OPACITIES.map(() => new Path2D()))
+      paths = colors.map(() => PARTICLE_OPACITIES.map(() => new Path2D()))
     },
     add(x: number, y: number, color: number, strength: number, size: number, trail = 0) {
       if (strength < .08) return
@@ -133,7 +125,7 @@ function createParticleLayer(context: CanvasRenderingContext2D) {
     paint() {
       context.globalCompositeOperation = 'lighter'
       paths.forEach((bands, color) => {
-        context.fillStyle = PARTICLE_COLORS[color]
+        context.fillStyle = colors[color]
         bands.forEach((path, band) => {
           context.globalAlpha = PARTICLE_OPACITIES[band]
           context.fill(path)
@@ -173,17 +165,18 @@ export function startStartupScene(
   image: HTMLImageElement,
   titleText: string,
   titleFont: string,
+  theme: ColorThemeDefinition,
   onComplete: () => void
 ) {
   const context = canvas.getContext('2d')
   if (!context) return null
   const random = makeRandom()
-  const title = createTitle(titleText, titleFont, random)
+  const title = createTitle(titleText, titleFont, random, theme)
   const logo = createStartupLogo(image)
   if (!title || !logo?.points.length) return null
 
-  const layer = createParticleLayer(context)
-  const ribbon = Array.from({ length: 7400 }, (_, index) => {
+  const layer = createParticleLayer(context, theme)
+  const ribbon = Array.from({ length: 4200 }, (_, index) => {
     const along = random()
     const spread = random() + random() - 1
     const depth = random()
@@ -192,7 +185,7 @@ export function startStartupScene(
   })
 
   const approachOrbit = galaxyOrbit(5.5)
-  const stars = Array.from({ length: Math.max(8200, logo.points.length) }, (_, index) => {
+  const stars = Array.from({ length: Math.max(5000, logo.points.length) }, (_, index) => {
     const letter = title.points[Math.floor(random() * title.points.length)]
     const radius = 18 + random() ** .72 * 500
     const arm = index % 4
@@ -230,12 +223,12 @@ export function startStartupScene(
   const paintSpark = (time: number) => {
     const light = ease(time, .10, .37) * (1 - ease(time, .71, 1.68))
     if (light <= 0) return
-    paintGlow(context, SPARK_X, SPARK_Y, 63, 58, STARLIGHT_THEME.start, light * .23)
+    paintGlow(context, SPARK_X, SPARK_Y, 63, 58, theme.start, light * .23)
     context.save()
     context.translate(SPARK_X, SPARK_Y)
     context.rotate(-.63)
-    paintGlow(context, 0, 0, 23, 8, STARLIGHT_THEME.palette.fg0, light * .78)
-    context.fillStyle = STARLIGHT_THEME.palette.fg0
+    paintGlow(context, 0, 0, 23, 8, theme.palette.fg0, light * .78)
+    context.fillStyle = theme.palette.fg0
     context.globalAlpha = light
     context.fillRect(-5, -.6, 10, 1.2)
     context.restore()
@@ -253,8 +246,8 @@ export function startStartupScene(
     const crestY = lerp(-212, -248, sheet)
     const tipY = lerp(-216, 1, ease(time, .77, 1.44))
 
-    paintGlow(context, crestX + 4, crestY + 46, 121, 83, STARLIGHT_THEME.end, light * sheet * (1 - collapse) * .15)
-    paintGlow(context, tipX - 38, tipY - 10, 72, 36, '#36a8eb', light * sheet * (1 - ease(time, 1.33, 1.68)) * .18)
+    paintGlow(context, crestX + 4, crestY + 46, 121, 83, theme.end, light * sheet * (1 - collapse) * .15)
+    paintGlow(context, tipX - 38, tipY - 10, 72, 36, theme.start, light * sheet * (1 - ease(time, 1.33, 1.68)) * .18)
     const closingEdge = lerp(-460, 415, collapse)
     const blueFade = ease(time, 1.31, 1.58)
 
@@ -316,7 +309,7 @@ export function startStartupScene(
       ? ease(time, .69, .96) * (1 - ease(time, 2.09, 2.24))
       : ease(time, TITLE_BREAK_START, TITLE_BREAK_START + .15) * (1 - ease(time, TITLE_BREAK_END - .17, TITLE_BREAK_END))
     if (intensity <= 0) return
-    paintGlow(context, edge + 15, 5, 121, 53, STARLIGHT_THEME.palette.fg0, intensity * .37)
+    paintGlow(context, edge + 15, 5, 121, 53, theme.palette.fg0, intensity * .37)
 
     for (const star of stars) {
       const distance = edge - star.letter.x
@@ -335,8 +328,8 @@ export function startStartupScene(
   const paintGalaxy = (time: number, plateOpacity: number) => {
     const orbit = galaxyOrbit(time)
     const galaxyOpacity = ease(time, 4, 4.61) * (1 - ease(time, 5.19, 5.96))
-    paintGlow(context, -54, 18, 270, 139, '#546de4', galaxyOpacity * .23)
-    paintGlow(context, 44, -14, 212, 130, '#baa28f', galaxyOpacity * .23)
+    paintGlow(context, -54, 18, 270, 139, theme.start, galaxyOpacity * .23)
+    paintGlow(context, 44, -14, 212, 130, theme.end, galaxyOpacity * .23)
 
     for (const { star, mark, gather } of landings) {
       const flight = ease(time, star.release, star.release + star.flightTime)
@@ -378,7 +371,7 @@ export function startStartupScene(
   let elapsed = 0
 
   const paint = () => {
-    const time = elapsed / 1000
+    const time = elapsed / STARTUP_SCENE_MS * 7.25
     context.setTransform(1, 0, 0, 1, 0, 0)
     context.clearRect(0, 0, width, height)
     context.setTransform(scale, 0, 0, scale, width / 2, height / 2)
@@ -394,8 +387,8 @@ export function startStartupScene(
     layer.paint()
 
     if (logoOpacity > 0) {
-      paintGlow(context, -51, 61, 215, 181, '#233c91', logoOpacity * .18)
-      paintGlow(context, 27, -57, 187, 159, '#ac9d98', logoOpacity * .1)
+      paintGlow(context, -51, 61, 215, 181, theme.start, logoOpacity * .18)
+      paintGlow(context, 27, -57, 187, 159, theme.end, logoOpacity * .1)
 
       const logoOffset = -STARTUP_LOGO_SIZE / 2
       context.save()

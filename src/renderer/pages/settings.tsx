@@ -1,5 +1,8 @@
+import { StartupAnimation } from '../shell/startupAnimation'
+import { useSystemReducedMotion } from '../core/systemMotion'
+import { useVisualQuality } from '../core/visualQuality'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react'
+import { LayoutGroup, motion } from 'motion/react'
 import { DEFAULT_APP_SETTINGS, type AppSettingsData } from '../../shared/settings'
 import type { ConfigurationImportChoice, ConfigurationImportConfirmation } from '../../shared/configuration'
 import { COLOR_THEMES } from '../../shared/colorThemes'
@@ -9,11 +12,14 @@ import { I } from '../../shared/channels'
 import { applyTypographySettings } from '../core/appearance'
 import bundledAppIconUrl from '../assets/icon/app_icon.png'
 import { MEDIA_AUDIO_EXTS, MEDIA_VIDEO_EXTS, type UpdateStatus } from '../../shared/types'
-import { FloatingMenu } from '../shared/floatingMenu'
+import { SETTINGS_COPY, type SettingsCopy } from './settingsCopy'
+import { SettingRow, SettingsSelect, SettingsGroup, SettingsSwitch, SegmentedControl } from './settingsControls'
+import { Extras, ThemeOptions, keywords, defaultsFor } from './settingsExtras'
 import { LiquidGlass } from '../shared/liquidGlass'
-import { TabHighlight, TAB_CONTENT_TRANSITION } from '../shared/tabMotion'
+import { PAGE_ENTER } from '../core/pageMotion'
+import { TabHighlight } from '../shared/tabMotion'
 
-type SettingsCategory = 'general' | 'proxy' | 'appearance' | 'about'
+type SettingsCategory = keyof SettingsCopy['categories']
 type DraftUpdater<T> = (update: (draft: T) => T) => void
 type BackupDialogRequest = { operation: 'export' | 'import'; issue?: string; includeLocalMedia?: boolean }
 type BackupDialogValue = { password: string; includeLocalMedia: boolean }
@@ -27,9 +33,7 @@ let lastSettingsCategory: SettingsCategory = 'general'
 
 interface GeneralDraft {
   language: AppSettingsData['language']
-  autoplayNextMedia: boolean
   navigationPlayPrimaryAction: AppSettingsData['navigationPlayPrimaryAction']
-  resumePlayback: boolean
   performanceHudEnabled: boolean
 }
 
@@ -44,279 +48,23 @@ interface ProxyDraft {
 }
 
 interface AppearanceDraft {
-  appIcon: string
   fontFamily: string
   fontSize: AppSettingsData['fontSize']
-  startupAnimationEnabled: boolean
-  reducedMotion: boolean
-  reduceTransparency: boolean
   backgroundImageEnabled: boolean
   backgroundImage: string
 }
 
 const CATEGORIES: { key: SettingsCategory; icon: IconName }[] = [
   { key: 'general', icon: 'sliders' },
-  { key: 'proxy', icon: 'language' },
+  { key: 'playback', icon: 'play' },
+  { key: 'audio', icon: 'volume' },
   { key: 'appearance', icon: 'paintbrush' },
+  { key: 'motion', icon: 'bolt' },
+  { key: 'shortcuts', icon: 'settings' },
+  { key: 'storage', icon: 'hardDrive' },
+  { key: 'proxy', icon: 'language' },
   { key: 'about', icon: 'info' }
 ]
-
-const SETTINGS_COPY = {
-  en: {
-    categoriesLabel: 'Settings categories',
-    categories: { general: 'General', proxy: 'Proxy', appearance: 'Appearance', about: 'About' },
-    restoreDefaults: 'Restore Defaults',
-    language: 'Language',
-    english: 'English (US)',
-    chinese: 'Simplified Chinese',
-    autoplayNext: 'Autoplay next media',
-    navigationPlayButton: 'Navigation play button',
-    navigationPlayButtonDescription: 'Choose the left-click action. Right-click automatically uses the other action.',
-    openPlayerAndResume: 'Open player',
-    togglePlayback: 'Play / Pause',
-    resumePlayback: 'Resume playback',
-    resumePlaybackDescription: 'Save playback progress and resume from it next time. Turning this off clears all saved positions and stops saving new progress. Recent playback history is kept.',
-    performanceHud: 'Performance HUD',
-    performanceHudDescription: 'Show CPU, GPU, memory usage in MB, and the application rendering refresh rate.',
-    configurationBackup: 'Full backup',
-    configurationBackupDescription: 'Move local media, playback history, playlists, download records, network sources, and settings. After import you can download files again from their original sources.',
-    configurationPassword: 'Backup passphrase',
-    configurationExportPasswordDescription: 'Leave the passphrase blank for an unencrypted backup. Backups with credentials or private links require a passphrase.',
-    configurationImportPasswordDescription: 'Enter the passphrase used when this backup was exported.',
-    configurationPasswordOptional: 'Backup passphrase (optional)',
-    configurationIncludeLocalMedia: 'Include local media files',
-    configurationIncludeLocalMediaDescription: 'Turn this off for a smaller backup. Library records and playback history are kept. Copy or relink local files separately.',
-    exportConfiguration: 'Export backup',
-    importConfiguration: 'Import backup',
-    configurationConfirmTitle: 'Import Aurora Player backup?',
-    configurationConfirmRestore: 'Aurora Player will restart with the restored data. Your current data will remain in its original directory.',
-    configurationConfirmLegacy: 'This older file contains settings only. To restore media, history, downloads, and credentials, export a full backup on the original computer.',
-    configurationConfirmDownloads: (count: number) => `This backup contains download records. Choose whether to download ${count} ${count === 1 ? 'file' : 'files'} from the original network sources after restart.`,
-    configurationConfirmLocalPaths: 'This backup contains local media records. If files have moved, relink them in the library.',
-    configurationRestoreRestart: 'Restore and restart',
-    configurationRestoreSettings: 'Import settings',
-    configurationRestoreLater: 'Keep records and download later',
-    configurationRestoreRedownload: 'Restore and download again',
-    configurationExported: 'Full backup exported',
-    configurationImported: 'Backup imported',
-    configurationLegacyImported: 'Settings imported from an older file. Export a full backup from the original computer to restore library, playback, and download records.',
-    configurationMissingAuthentication: 'These sources may need sign-in details on this device.',
-    configurationInvalid: 'This file is invalid or uses an unsupported backup format.',
-    configurationPasswordError: 'Enter the correct backup passphrase and try again.',
-    configurationPasswordRequired: 'Enter a backup passphrase to export saved credentials and private links.',
-    configurationUnavailableCredentials: 'Some credentials could not be read. Save the source password again or correct its SFTP key path in Network Media, then retry.',
-    configurationUnavailableFiles: 'Some files could not be read. Restore access to them and try the export again.',
-    configurationExportError: 'Unable to export the backup.',
-    configurationImportError: 'Unable to restore the backup.',
-    configurationExporting: 'Exporting backup…',
-    configurationImporting: 'Preparing restore…',
-    configurationRestarting: 'Restarting to restore backup…',
-    enableProxy: 'Enable proxy',
-    proxyType: 'Proxy type',
-    server: 'Server',
-    serverPlaceholder: 'e.g. 127.0.0.1',
-    port: 'Port',
-    portPlaceholder: 'e.g. 7890',
-    username: 'Username',
-    password: 'Password',
-    optional: 'Optional',
-    showPassword: 'Show password',
-    hidePassword: 'Hide password',
-    bypassLocal: 'Bypass proxy for local addresses',
-    bypassLocalDescription: 'Connect directly to local network resources.',
-    appearanceThemeGroup: 'Theme & branding',
-    colorTheme: 'Color theme',
-    colorThemeDescription: 'Choose the colors for the app, glass surfaces and audio visualizer.',
-    appearanceTypographyGroup: 'Typography & scale',
-    appearanceMotionGroup: 'Motion & material',
-    appIcon: 'Application icon',
-    appIconDescription: 'Place PNG, JPG, WEBP, or ICO files in the icon folder next to the app executable; Aurora Player reads them automatically. Some system icon changes take effect after restarting the app.',
-    backgroundImage: 'Custom background',
-    backgroundImageDescription: 'Choose an image used as the application background. A dark overlay keeps text readable.',
-    chooseBackground: 'Choose image',
-    backgroundClear: 'Clear',
-    applicationFont: 'Application font',
-    applicationFontDescription: 'Applied throughout the interface.',
-    systemDefault: 'Aurora Default',
-    installedFonts: (count: number) => `${count} installed fonts available`,
-    loadingFonts: 'Loading installed fonts...',
-    fontSize: 'Interface and text size',
-    fontSizeDescription: 'Scales all interface text consistently and adjusts control sizes gently. Player subtitles remain independent.',
-    recommended: 'Recommended',
-    startupAnimation: 'Startup animation',
-    reduceTransparency: 'Reduce transparency',
-    reduceMotion: 'Reduce motion',
-    application: 'Application',
-    version: 'Version',
-    platform: 'Platform',
-    runtime: 'Application runtime',
-    mediaEngine: 'Media Engine',
-    applicationLicense: 'Application license',
-    supportedFormats: 'Supported file formats',
-    supportedFormatsDescription: 'Extensions recognized by the library and available for local or network playback. Codec availability is provided by the bundled media engine.',
-    videoFormats: 'Video',
-    audioFormats: 'Audio',
-    embeddedSubtitleSupport: 'Subtitle tracks embedded in supported video containers are detected automatically. Standalone subtitle files are not imported as media items.',
-    dataStorage: 'Application data',
-    dataStorageDescription: 'All files created by Aurora Player are organized under this data directory. Original media files remain in their existing locations.',
-    dataRoot: 'Data root',
-    openDataFolder: 'Open Data Folder',
-    dataDirectories: {
-      config: ['Configuration', 'Preferences and interface settings'],
-      database: ['Media database', 'Library records, playlists, and playback history'],
-      security: ['Protected credentials', 'Encrypted network-media credentials'],
-      logs: ['Logs', 'Application and runtime diagnostic logs'],
-      temp: ['Temporary files', 'Generated video covers and diagnostic working files'],
-      downloads: ['Downloads', 'Files downloaded from network media'],
-      backgrounds: ['Background images', 'Custom application background images'],
-      diagnostics: ['Diagnostics', 'Exported diagnostic bundles'],
-      runtime: ['Runtime data', 'Cache, sessions, and crash information']
-    },
-    checking: 'Checking...',
-    upToDate: 'Up to Date',
-    checkUpdates: 'Check for Updates',
-    softwareUpdate: 'Software update',
-    updateDescription: 'Check GitHub Releases for the latest stable version of Aurora Player.',
-    updateAvailableFor: (version: string) => `Aurora Player ${version} is available.`,
-    currentVersionIsLatest: (version: string) => `Version ${version} is the latest version.`,
-    updateCheckFailed: 'Unable to check for updates. Please verify the network or proxy settings and try again.',
-    getUpdate: 'Get Update',
-    retryUpdate: 'Try Again',
-    checkAgain: 'Check Again',
-    generalError: 'Unable to apply general settings',
-    proxyError: 'Unable to apply proxy settings',
-    appearanceError: 'Unable to apply appearance settings',
-    restoreError: 'Unable to restore appearance settings'
-  },
-  zh: {
-    categoriesLabel: '设置分类',
-    categories: { general: '通用', proxy: '代理', appearance: '外观', about: '关于' },
-    restoreDefaults: '恢复默认设置',
-    language: '语言',
-    english: '英语（美国）',
-    chinese: '简体中文',
-    autoplayNext: '自动播放下一个媒体',
-    navigationPlayButton: '导航栏播放按钮',
-    navigationPlayButtonDescription: '选择鼠标左键功能，鼠标右键会自动使用另一个功能。',
-    openPlayerAndResume: '打开播放器',
-    togglePlayback: '播放 / 暂停',
-    resumePlayback: '继续上次播放',
-    resumePlaybackDescription: '保存播放进度，下次打开时从上次位置继续。关闭时立即清除全部已保存进度，并停止保存新进度；最近播放记录仍保留。',
-    performanceHud: '性能指标 HUD',
-    performanceHudDescription: '显示 CPU、GPU、内存占用（MB）和程序实时渲染刷新率。',
-    configurationBackup: '完整备份',
-    configurationBackupDescription: '迁移本地媒体、播放历史、播放列表、下载记录、网络来源和设置。导入时可选择从原网络来源重新下载。',
-    configurationPassword: '备份口令',
-    configurationExportPasswordDescription: '不填口令将生成未加密备份。备份含网络凭据或私密链接时必须填写口令。',
-    configurationImportPasswordDescription: '请输入导出此备份时设置的口令。',
-    configurationPasswordOptional: '备份口令（可选）',
-    configurationIncludeLocalMedia: '包含本地媒体文件',
-    configurationIncludeLocalMediaDescription: '关闭后可大幅缩小备份，媒体库记录和播放历史仍会保留。本地文件需要另行复制或重新定位。',
-    exportConfiguration: '导出备份',
-    importConfiguration: '导入备份',
-    configurationConfirmTitle: '导入 Aurora Player 备份？',
-    configurationConfirmRestore: '恢复完成后，软件会重启并使用备份中的数据。当前数据会保留在原目录。',
-    configurationConfirmLegacy: '此旧版备份只包含配置。如需恢复媒体、播放历史、下载和凭据，请在原电脑上重新导出完整备份。',
-    configurationConfirmDownloads: (count: number) => `此备份保存了下载记录。可以选择在重启后从原网络来源依次重新下载 ${count} 个文件。`,
-    configurationConfirmLocalPaths: '此备份保存了本地媒体记录。若原文件路径有变化，可在媒体库中重新定位。',
-    configurationRestoreRestart: '恢复并重启',
-    configurationRestoreSettings: '导入配置',
-    configurationRestoreLater: '保留记录，稍后下载',
-    configurationRestoreRedownload: '恢复并重新下载',
-    configurationExported: '完整备份已导出',
-    configurationImported: '备份已导入',
-    configurationLegacyImported: '已导入旧版设置。要恢复媒体库、播放历史和下载记录，请在原电脑上重新导出完整备份。',
-    configurationMissingAuthentication: '以下网络来源可能需要在本机重新填写登录信息。',
-    configurationInvalid: '文件无效，或使用了不支持的备份格式。',
-    configurationPasswordError: '请输入正确的备份口令后重试。',
-    configurationPasswordRequired: '请输入备份口令，以导出已保存的凭据和私密链接。',
-    configurationUnavailableCredentials: '部分凭据无法读取。请在「网络媒体」中重新保存来源密码，或修正 SFTP 私钥路径后重试。',
-    configurationUnavailableFiles: '部分文件无法读取。请恢复对这些文件的访问后重新导出。',
-    configurationExportError: '无法导出备份。',
-    configurationImportError: '未能恢复备份。',
-    configurationExporting: '正在导出备份…',
-    configurationImporting: '正在准备恢复…',
-    configurationRestarting: '正在重启以恢复备份…',
-    enableProxy: '启用代理',
-    proxyType: '代理类型',
-    server: '服务器',
-    serverPlaceholder: '例如 127.0.0.1',
-    port: '端口',
-    portPlaceholder: '例如 7890',
-    username: '用户名',
-    password: '密码',
-    optional: '可选',
-    showPassword: '显示密码',
-    hidePassword: '隐藏密码',
-    bypassLocal: '本地地址不使用代理',
-    bypassLocalDescription: '连接本地网络资源时使用直连。',
-    appearanceThemeGroup: '主题与品牌',
-    colorTheme: '颜色主题',
-    colorThemeDescription: '切换界面、玻璃材质和音频频谱的配色。',
-    appearanceTypographyGroup: '字体与尺寸',
-    appearanceMotionGroup: '动效与材质',
-    appIcon: '应用图标',
-    appIconDescription: '将 PNG、JPG、WEBP 或 ICO 图片放入应用程序旁的 icon 文件夹，Aurora Player 会自动读取。部分系统图标变化需要重启程序后生效。',
-    backgroundImage: '自定义背景',
-    backgroundImageDescription: '选择一张图片作为程序背景；会叠加暗色遮罩以保证文字可读。',
-    chooseBackground: '选择图片',
-    backgroundClear: '清除',
-    applicationFont: '应用字体',
-    applicationFontDescription: '应用于整个软件界面。',
-    systemDefault: 'Aurora 默认字体',
-    installedFonts: (count: number) => `可使用 ${count} 种已安装字体`,
-    loadingFonts: '正在加载已安装字体...',
-    fontSize: '界面与文字大小',
-    fontSizeDescription: '统一调整所有界面文字，并适度联动控件尺寸；播放器字幕仍单独设置。',
-    recommended: '推荐',
-    startupAnimation: '启动动画',
-    reduceTransparency: '降低透明效果',
-    reduceMotion: '减少动画',
-    application: '应用程序',
-    version: '版本',
-    platform: '运行平台',
-    runtime: '应用运行时',
-    mediaEngine: '媒体引擎',
-    applicationLicense: '应用许可证',
-    supportedFormats: '支持的文件格式',
-    supportedFormatsDescription: '以下扩展名可被媒体库识别，并支持本地或网络播放。具体编解码能力由程序内置媒体引擎提供。',
-    videoFormats: '视频',
-    audioFormats: '音频',
-    embeddedSubtitleSupport: '支持自动识别视频容器中的内嵌字幕轨道；独立字幕文件不会作为媒体项目导入。',
-    dataStorage: '应用数据',
-    dataStorageDescription: 'Aurora Player 运行时产生的文件均分类保存在此 data 目录中，原始音视频文件仍保留在其原有位置。',
-    dataRoot: '数据根目录',
-    openDataFolder: '打开数据目录',
-    dataDirectories: {
-      config: ['配置', '偏好设置与界面设置'],
-      database: ['媒体数据库', '媒体库记录、播放列表与播放历史'],
-      security: ['安全凭据', '加密保存的网络媒体连接凭据'],
-      logs: ['日志', '应用与运行诊断日志'],
-      temp: ['临时文件', '自动生成的视频封面与诊断工作文件'],
-      downloads: ['下载文件', '从网络媒体下载的文件'],
-      backgrounds: ['背景图片', '自定义的程序背景图片'],
-      diagnostics: ['诊断文件', '导出的诊断数据包'],
-      runtime: ['运行时数据', '缓存、会话与崩溃信息']
-    },
-    checking: '正在检查...',
-    upToDate: '已是最新版本',
-    checkUpdates: '检查更新',
-    softwareUpdate: '软件更新',
-    updateDescription: '通过 GitHub Releases 检查 Aurora Player 的最新稳定版本。',
-    updateAvailableFor: (version: string) => `发现 Aurora Player ${version}，可前往更新。`,
-    currentVersionIsLatest: (version: string) => `当前 ${version} 已是最新版本。`,
-    updateCheckFailed: '检查更新失败，请确认网络或代理设置后重试。',
-    getUpdate: '获取更新',
-    retryUpdate: '重新检查',
-    checkAgain: '再次检查',
-    generalError: '无法应用通用设置',
-    proxyError: '无法应用代理设置',
-    appearanceError: '无法应用外观设置',
-    restoreError: '无法恢复外观默认设置'
-  }
-} as const
-
-type SettingsCopy = (typeof SETTINGS_COPY)[keyof typeof SETTINGS_COPY]
 
 const defaultGeneral = generalFrom(DEFAULT_APP_SETTINGS)
 const defaultProxy = proxyFrom(DEFAULT_APP_SETTINGS)
@@ -325,9 +73,7 @@ const defaultAppearance = appearanceFrom(DEFAULT_APP_SETTINGS)
 function generalFrom(settings: AppSettingsData): GeneralDraft {
   return {
     language: settings.language,
-    autoplayNextMedia: settings.autoplayNextMedia,
     navigationPlayPrimaryAction: settings.navigationPlayPrimaryAction,
-    resumePlayback: settings.resumePlayback,
     performanceHudEnabled: settings.performanceHudEnabled
   }
 }
@@ -346,19 +92,15 @@ function proxyFrom(settings: AppSettingsData): ProxyDraft {
 
 function appearanceFrom(settings: AppSettingsData): AppearanceDraft {
   return {
-    appIcon: settings.appIcon,
     fontFamily: settings.fontFamily,
     fontSize: settings.fontSize,
-    startupAnimationEnabled: settings.startupAnimationEnabled,
-    reducedMotion: settings.reducedMotion,
-    reduceTransparency: settings.reduceTransparency,
     backgroundImageEnabled: settings.backgroundImageEnabled,
     backgroundImage: settings.backgroundImage
   }
 }
 
 export function SettingsPage() {
-  const { t, settings, patchSettings, exportConfiguration, importConfiguration, toast, appInfo, updateStatus, checkUpdate, openUpdatePage, openPath } = useRuntime()
+  const { t, settings, patchSettings, exportConfiguration, importConfiguration, toast, appInfo, updateStatus, checkUpdate, openUpdatePage, openPath } = useRuntime('t', 'settings', 'patchSettings', 'exportConfiguration', 'importConfiguration', 'toast', 'appInfo', 'updateStatus', 'checkUpdate', 'openUpdatePage', 'openPath')
   const copy = SETTINGS_COPY[settings.language]
   const [category, setCategory] = useState<SettingsCategory>(() => lastSettingsCategory)
   const [general, setGeneral] = useState<GeneralDraft>(() => generalFrom(settings))
@@ -370,13 +112,17 @@ export function SettingsPage() {
   const cancelBackupDialog = useRef<(() => void) | null>(null)
   const [configurationOperation, setConfigurationOperation] = useState<'export' | 'import' | 'restart' | null>(null)
   const [configurationIssue, setConfigurationIssue] = useState<{ message: string; items: string[] } | null>(null)
-  const [categoryDirection, setCategoryDirection] = useState(1)
+  const [categoryDirection, setCategoryDirection] = useState(0)
   const [restoreCycle, setRestoreCycle] = useState(0)
   const [restoreCategory, setRestoreCategory] = useState<SettingsCategory | null>(null)
-  const feedbackTimersRef = useRef(new Map<HTMLElement, number>())
-  const systemReducedMotion = useReducedMotion()
+  const systemReducedMotion = useSystemReducedMotion()
   const reduceMotion = settings.reducedMotion || systemReducedMotion
 
+  const [search,setSearch] = useState('')
+  const matches = (q:string) => CATEGORIES.filter(({key}) => [key,copy.categories[key],keywords[key]].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+  const visible = matches(search)
+  const [failed,setFailed] = useState<Partial<AppSettingsData> | null>(null)
+  const revision = useRef(0)
   const pendingPatchRef = useRef<Partial<AppSettingsData> | null>(null)
   const pendingErrorRef = useRef<string>(copy.generalError)
   const patchTimerRef = useRef<number | null>(null)
@@ -388,7 +134,14 @@ export function SettingsPage() {
     const pending = pendingPatchRef.current
     if (!pending) return
     pendingPatchRef.current = null
-    await patchSettings(pending)
+    const id = revision.current
+    try {
+      await patchSettings(pending)
+      if (revision.current === id) setFailed(null)
+    } catch (error) {
+      if (revision.current === id) setFailed(pending)
+      throw error
+    }
   }
   const flushPatchRef = useRef(() => {})
   flushPatchRef.current = () => {
@@ -396,6 +149,7 @@ export function SettingsPage() {
     void flushPatch().catch(() => toast('error', message))
   }
   const queuePatch = (partial: Partial<AppSettingsData>, errorMessage: string, immediate = false) => {
+    revision.current++
     pendingPatchRef.current = { ...pendingPatchRef.current, ...partial }
     pendingErrorRef.current = errorMessage
     if (immediate) {
@@ -410,19 +164,12 @@ export function SettingsPage() {
   }
   useEffect(() => () => flushPatchRef.current(), [])
 
-  useEffect(() => () => {
-    for (const timer of feedbackTimersRef.current.values()) window.clearTimeout(timer)
-    feedbackTimersRef.current.clear()
-  }, [])
-
   const updateGeneral: DraftUpdater<GeneralDraft> = (update) => {
     const next = update(general)
     setGeneral(next)
     queuePatch({
       language: next.language,
-      autoplayNextMedia: next.autoplayNextMedia,
       navigationPlayPrimaryAction: next.navigationPlayPrimaryAction,
-      resumePlayback: next.resumePlayback,
       performanceHudEnabled: next.performanceHudEnabled
     }, copy.generalError)
   }
@@ -446,29 +193,36 @@ export function SettingsPage() {
     setAppearance(next)
     applyTypographySettings(next)
     queuePatch({
-      appIcon: next.appIcon,
       fontFamily: next.fontFamily.trim(),
       fontSize: next.fontSize,
-      startupAnimationEnabled: next.startupAnimationEnabled,
-      reducedMotion: next.reducedMotion,
-      reduceTransparency: next.reduceTransparency,
       backgroundImageEnabled: next.backgroundImageEnabled,
       backgroundImage: next.backgroundImage
-    }, copy.appearanceError)
+    }, copy.appearanceError, true)
   }
 
+  const change = (partial: Partial<AppSettingsData>) => queuePatch(partial, settings.language==='zh'?'设置保存失败':'Could not save settings', true)
+  useEffect(() => {
+    if (pendingPatchRef.current) return
+    setGeneral(generalFrom(settings))
+    setProxy(proxyFrom(settings))
+    setAppearance(appearanceFrom(settings))
+    applyTypographySettings(settings)
+  }, [failed,settings])
+
   const selectColorTheme = (accentIndex: number) => {
-    if (accentIndex === settings.accentIndex) return
-    void patchSettings({ accentIndex }).catch(() => toast('error', copy.appearanceError))
+    if (accentIndex === settings.accentIndex && !settings.accentOverride) return
+    change({ accentIndex, accentOverride: '' })
   }
 
   const restoreCurrentCategory = () => {
+    const defaults = defaultsFor(category)
+    if (defaults) change(defaults)
     if (category === 'general') updateGeneral(() => defaultGeneral)
     if (category === 'proxy') updateProxy(() => defaultProxy)
     if (category === 'appearance') {
       setAppearance(defaultAppearance)
       applyTypographySettings(defaultAppearance)
-      queuePatch({ ...defaultAppearance, accentIndex: DEFAULT_APP_SETTINGS.accentIndex }, copy.restoreError, true)
+      queuePatch({ ...defaultAppearance, accentOverride: '', backgroundStrength: DEFAULT_APP_SETTINGS.backgroundStrength, accentIndex: DEFAULT_APP_SETTINGS.accentIndex }, copy.restoreError, true)
     }
   }
 
@@ -479,22 +233,6 @@ export function SettingsPage() {
     if (nextCategory !== category) setRestoreCategory(null)
     lastSettingsCategory = nextCategory
     setCategory(nextCategory)
-  }
-
-  const signalSettingFeedback = (target: EventTarget | null) => {
-    if (reduceMotion || !(target instanceof HTMLElement)) return
-    const surface = target.closest<HTMLElement>('.settings-row, .settings-toggle-card')
-    if (!surface) return
-    const previousTimer = feedbackTimersRef.current.get(surface)
-    if (previousTimer) window.clearTimeout(previousTimer)
-    surface.removeAttribute('data-feedback')
-    void surface.offsetWidth
-    surface.dataset.feedback = 'true'
-    const timer = window.setTimeout(() => {
-      surface.removeAttribute('data-feedback')
-      feedbackTimersRef.current.delete(surface)
-    }, 620)
-    feedbackTimersRef.current.set(surface, timer)
   }
 
   const restoreWithAnimation = () => {
@@ -598,19 +336,20 @@ export function SettingsPage() {
   const panelTitle = copy.categories[category]
 
   return (
-    <main
-      className="settings-page"
-      data-reduced-motion={reduceMotion ? 'true' : 'false'}
-      onChangeCapture={(event) => signalSettingFeedback(event.target)}
-      onClickCapture={(event) => {
-        if ((event.target as HTMLElement).closest('.settings-switch, .settings-segmented button, .settings-select-menu [role="option"]')) signalSettingFeedback(event.target)
-      }}
-      >
+    <main className="settings-page">
       <header className="prism-page-heading"><h1>{t('settings')}</h1></header>
       <div className="settings-workspace">
+        <div className="settings-sidebar">
+          <input className="input" type="search" placeholder={t('search')} aria-label={t('search')} value={search} onChange={event=>{
+            const value = event.target.value
+            setSearch(value)
+            const results = matches(value)
+            if (results.length && !results.some(item=>item.key===category)) selectCategory(results[0].key)
+          }}/>
+          {!visible.length && <p role="status">{settings.language==='zh'?'没有匹配的设置':'No matches'}</p>}
         <LayoutGroup id="settings-category-selection">
           <nav className="settings-tabs library-tab-dock" role="tablist" aria-label={copy.categoriesLabel} aria-orientation="vertical">
-            {CATEGORIES.map((item) => (
+            {visible.map((item) => (
               <button
                 type="button"
                 key={item.key}
@@ -621,13 +360,13 @@ export function SettingsPage() {
                 aria-selected={category === item.key}
                 tabIndex={category === item.key ? 0 : -1}
                 onKeyDown={(event) => {
-                  const index = CATEGORIES.findIndex((candidate) => candidate.key === item.key)
-                  const nextIndex = event.key === 'ArrowDown' ? (index + 1) % CATEGORIES.length
-                    : event.key === 'ArrowUp' ? (index - 1 + CATEGORIES.length) % CATEGORIES.length
-                    : event.key === 'Home' ? 0 : event.key === 'End' ? CATEGORIES.length - 1 : -1
+                  const index = visible.findIndex((candidate) => candidate.key === item.key)
+                  const nextIndex = event.key === 'ArrowDown' ? (index + 1) % visible.length
+                    : event.key === 'ArrowUp' ? (index - 1 + visible.length) % visible.length
+                    : event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1 : -1
                   if (nextIndex < 0) return
                   event.preventDefault()
-                  const next = CATEGORIES[nextIndex].key
+                  const next = visible[nextIndex].key
                   selectCategory(next)
                   document.getElementById(`settings-tab-${next}`)?.focus()
                 }}
@@ -641,83 +380,83 @@ export function SettingsPage() {
             <LiquidGlass pane />
           </nav>
         </LayoutGroup>
+        </div>
 
-        <section className="settings-detail-panel" role="tabpanel" id={`settings-panel-${category}`} aria-labelledby={`settings-tab-${category}`} tabIndex={0}>
+        {!visible.length ? <section className="settings-detail-panel settings-no-results"><Icon name="search" size={34}/><p>{settings.language==='zh'?'试试搜索“字幕”“缓存”或“主题”':'Try subtitles, cache or theme'}</p></section> : <section className="settings-detail-panel" role="tabpanel" id={`settings-panel-${category}`} aria-labelledby="settings-panel-title" tabIndex={0}>
           <LiquidGlass pane />
           <div className="settings-panel-title">
             <span className="settings-panel-icon"><Icon name={category === 'general' ? 'settings' : panel.icon} size={22} strokeWidth={1.65} /></span>
             <h2 id="settings-panel-title">{panelTitle}</h2>
+            {failed && <button className="settings-button" onClick={()=>change(failed)}>{settings.language==='zh'?'保存失败，重试':'Save failed · Retry'}</button>}
           </div>
 
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              className={`settings-detail-content settings-panel-scroll ${restoreCycle > 0 && restoreCategory === category ? `settings-restore-${restoreCycle % 2 ? 'a' : 'b'}` : ''}`}
-              key={category}
-              data-direction={categoryDirection > 0 ? 'forward' : 'back'}
-              initial={reduceMotion ? false : { opacity: 0, y: 7, scale: 0.99 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -3, transition: { duration: 0.09 } }}
-              transition={reduceMotion ? { duration: 0 } : TAB_CONTENT_TRANSITION}
-            >
-              {category === 'general' && (
-                <GeneralPanel value={general} onChange={updateGeneral} copy={copy}>
-                  <SettingRow label={copy.configurationBackup} description={copy.configurationBackupDescription}>
-                    <div className="settings-backup-controls">
-                      <div className="settings-configuration-actions">
-                        <button type="button" className="settings-button" disabled={configurationOperation !== null} onClick={() => void transferConfiguration('export')}>{copy.exportConfiguration}</button>
-                        <button type="button" className="settings-button" disabled={configurationOperation !== null} onClick={() => void transferConfiguration('import')}>{copy.importConfiguration}</button>
-                      </div>
-                      {configurationStatus && <p role="status">{configurationStatus}</p>}
-                      {configurationIssue && <details open>
-                        <summary>{configurationIssue.message}</summary>
-                        <ul>{[...new Set(configurationIssue.items)].map((item) => <li key={item}>{item}</li>)}</ul>
-                      </details>}
+          <motion.div
+            className={`settings-detail-content settings-panel-scroll ${restoreCycle > 0 && restoreCategory === category ? `settings-restore-${restoreCycle % 2 ? 'a' : 'b'}` : ''}`}
+            key={category}
+            initial={reduceMotion || !categoryDirection ? false : { opacity: 0.4, y: categoryDirection * 9 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={reduceMotion ? { duration: 0 } : PAGE_ENTER}
+          >
+            <Extras category={category} change={change} copy={copy}/>
+            {category === 'motion' && <MotionPanel value={settings} copy={copy} change={change}/>}
+            {category === 'general' && (
+              <GeneralPanel value={general} onChange={updateGeneral} copy={copy}>
+                <SettingRow label={copy.configurationBackup} description={copy.configurationBackupDescription}>
+                  <div className="settings-backup-controls">
+                    <div className="settings-configuration-actions">
+                      <button type="button" className="settings-button" disabled={configurationOperation !== null} onClick={() => void transferConfiguration('export')}>{copy.exportConfiguration}</button>
+                      <button type="button" className="settings-button" disabled={configurationOperation !== null} onClick={() => void transferConfiguration('import')}>{copy.importConfiguration}</button>
                     </div>
-                  </SettingRow>
-                </GeneralPanel>
-              )}
-              {category === 'proxy' && (
-                <ProxyPanel
-                  value={proxy}
-                  onChange={updateProxy}
-                  copy={copy}
-                  showPassword={showProxyPassword}
-                  onTogglePassword={() => setShowProxyPassword((visible) => !visible)}
-                />
-              )}
-              {category === 'appearance' && <AppearancePanel value={appearance} onChange={updateAppearance} onSelectTheme={selectColorTheme} copy={copy} />}
-              {category === 'about' && (
-                <AboutPanel
-                  application={appInfo?.name ?? 'Aurora Player'}
-                  version={appInfo?.version ?? '-'}
-                  platform={formatPlatform(appInfo?.platform, appInfo?.arch)}
-                  runtime={`Electron ${appInfo?.electron ?? '-'} · Chromium ${appInfo?.chrome ?? '-'}`}
-                  engine={appInfo?.mediaEngine ?? 'libmpv'}
-                  updateStatus={updateStatus}
-                  checking={checkingUpdates}
-                  copy={copy}
-                  dataRoot={appInfo?.dataRoot ?? ''}
-                  dataDirectories={appInfo?.dataDirectories ?? null}
-                  onOpenData={() => appInfo?.dataRoot && void openPath(appInfo.dataRoot)}
-                  onCheck={async () => {
-                    setCheckingUpdates(true)
-                    try {
-                      await checkUpdate()
-                    } finally {
-                      setCheckingUpdates(false)
-                    }
-                  }}
-                  onOpenUpdate={() => void openUpdatePage()}
-                />
-              )}
-              {category !== 'about' && (
-                <footer className="settings-panel-footer">
-                  <button type="button" className="settings-button settings-button-ghost" onClick={restoreWithAnimation}>{copy.restoreDefaults}</button>
-                </footer>
-              )}
-            </motion.div>
-          </AnimatePresence>
-        </section>
+                    {configurationStatus && <p role="status">{configurationStatus}</p>}
+                    {configurationIssue && <details open>
+                      <summary>{configurationIssue.message}</summary>
+                      <ul>{[...new Set(configurationIssue.items)].map((item) => <li key={item}>{item}</li>)}</ul>
+                    </details>}
+                  </div>
+                </SettingRow>
+              </GeneralPanel>
+            )}
+            {category === 'proxy' && (
+              <ProxyPanel
+                value={proxy}
+                onChange={updateProxy}
+                copy={copy}
+                showPassword={showProxyPassword}
+                onTogglePassword={() => setShowProxyPassword((visible) => !visible)}
+              />
+            )}
+            {category === 'appearance' && <AppearancePanel change={change} value={appearance} onChange={updateAppearance} onSelectTheme={selectColorTheme} copy={copy} />}
+            {category === 'about' && (
+              <AboutPanel
+                application={appInfo?.name ?? 'Aurora Player'}
+                version={appInfo?.version ?? '-'}
+                platform={formatPlatform(appInfo?.platform, appInfo?.arch)}
+                runtime={`Electron ${appInfo?.electron ?? '-'} · Chromium ${appInfo?.chrome ?? '-'}`}
+                engine={appInfo?.mediaEngine ?? 'libmpv'}
+                updateStatus={updateStatus}
+                checking={checkingUpdates}
+                copy={copy}
+                dataRoot={appInfo?.dataRoot ?? ''}
+                dataDirectories={appInfo?.dataDirectories ?? null}
+                onOpenData={() => appInfo?.dataRoot && void openPath(appInfo.dataRoot)}
+                onCheck={async () => {
+                  setCheckingUpdates(true)
+                  try {
+                    await checkUpdate()
+                  } finally {
+                    setCheckingUpdates(false)
+                  }
+                }}
+                onOpenUpdate={() => void openUpdatePage()}
+              />
+            )}
+            {category !== 'about' && (
+              <footer className="settings-panel-footer">
+                <button type="button" className="settings-button settings-button-ghost" onClick={restoreWithAnimation}>{copy.restoreDefaults}</button>
+              </footer>
+            )}
+          </motion.div>
+        </section>}
       </div>
       {backupDialog?.kind === 'options' && <BackupOptionsDialog request={backupDialog.request} copy={copy} cancelLabel={t('cancel')} onClose={backupDialog.close} />}
       {backupDialog?.kind === 'confirmation' && <BackupConfirmationDialog details={backupDialog.details} copy={copy} cancelLabel={t('cancel')} onClose={backupDialog.close} />}
@@ -801,9 +540,6 @@ function GeneralPanel({ value, onChange, copy, children }: { value: GeneralDraft
           onChange={(language) => onChange((draft) => ({ ...draft, language: language as AppSettingsData['language'] }))}
         />
       </SettingRow>
-      <SettingRow label={copy.autoplayNext}>
-        <SettingsSwitch checked={value.autoplayNextMedia} label={copy.autoplayNext} onChange={(checked) => onChange((draft) => ({ ...draft, autoplayNextMedia: checked }))} />
-      </SettingRow>
       <SettingRow label={copy.navigationPlayButton} description={copy.navigationPlayButtonDescription}>
         <SegmentedControl
           label={copy.navigationPlayButton}
@@ -814,9 +550,6 @@ function GeneralPanel({ value, onChange, copy, children }: { value: GeneralDraft
           selected={value.navigationPlayPrimaryAction}
           onSelect={(selected) => onChange((draft) => ({ ...draft, navigationPlayPrimaryAction: selected as AppSettingsData['navigationPlayPrimaryAction'] }))}
         />
-      </SettingRow>
-      <SettingRow label={copy.resumePlayback} description={copy.resumePlaybackDescription}>
-        <SettingsSwitch checked={value.resumePlayback} label={copy.resumePlayback} onChange={(checked) => onChange((draft) => ({ ...draft, resumePlayback: checked }))} />
       </SettingRow>
       <SettingRow label={copy.performanceHud} description={copy.performanceHudDescription}>
         <SettingsSwitch checked={value.performanceHudEnabled} label={copy.performanceHud} onChange={(checked) => onChange((draft) => ({ ...draft, performanceHudEnabled: checked }))} />
@@ -880,16 +613,16 @@ function ProxyPanel({
   )
 }
 
-function AppearancePanel({ value, onChange, onSelectTheme, copy }: {
+function AppearancePanel({ change, value, onChange, onSelectTheme, copy }: {
   value: AppearanceDraft
   onChange: DraftUpdater<AppearanceDraft>
+  change: (patch:Partial<AppSettingsData>)=>void
   onSelectTheme: (accentIndex: number) => void
   copy: SettingsCopy
 }) {
-  const { toast, settings } = useRuntime()
+  const { toast, settings } = useRuntime('toast', 'settings')
   const fontSizes: AppSettingsData['fontSize'][] = [12, 13, 14, 15, 16]
   const [fontFamilies, setFontFamilies] = useState<string[]>([])
-  const [appIcons, setAppIcons] = useState<AppIconOption[]>([])
   const [pickingBackground, setPickingBackground] = useState(false)
   const selectableFontFamilies = useMemo(() => {
     const families = new Map<string, string>()
@@ -910,23 +643,6 @@ function AppearancePanel({ value, onChange, onSelectTheme, copy }: {
     return () => { active = false }
   }, [])
 
-  useEffect(() => {
-    let active = true
-    void p<AppIconOption[]>(I.appIconsList).then((icons) => {
-      if (active) setAppIcons(icons)
-    }).catch(() => {
-      if (active) setAppIcons([])
-    })
-    return () => { active = false }
-  }, [])
-
-  const appIconOptions: SettingsSelectOption[] = (appIcons.length ? appIcons : [{ value: 'app_icon.png', label: 'app_icon.png', dataUrl: bundledAppIconUrl }]).map((icon) => ({
-    value: icon.value,
-    label: icon.label,
-    image: icon.dataUrl,
-    imageOnly: true
-  }))
-
   const pickBackground = async () => {
     setPickingBackground(true)
     try {
@@ -942,27 +658,29 @@ function AppearancePanel({ value, onChange, onSelectTheme, copy }: {
   return (
     <div className="settings-rows settings-appearance-rows">
       <SettingsGroup title={copy.appearanceThemeGroup}>
-        <SettingRow label={copy.colorTheme} description={copy.colorThemeDescription}>
-          <SettingsSelect
-            label={copy.colorTheme}
-            value={String(settings.accentIndex)}
-            options={COLOR_THEMES.map((theme) => ({
-              value: String(theme.index),
-              label: settings.language === 'zh' ? theme.nameZh : theme.name,
-              swatch: [theme.start, theme.end] as const,
-            }))}
-            onChange={(themeIndex) => onSelectTheme(Number(themeIndex))}
-          />
-        </SettingRow>
-        <SettingRow label={copy.appIcon} description={copy.appIconDescription}>
-          <SettingsSelect
-            label={copy.appIcon}
-            value={value.appIcon}
-            className="settings-app-icon-control"
-            options={appIconOptions}
-            onChange={(appIcon) => onChange((draft) => ({ ...draft, appIcon }))}
-          />
-        </SettingRow>
+        <div className="settings-row theme-row">
+          <div className="settings-row-copy">
+            <span className="settings-row-label">{copy.colorTheme}</span>
+            <small>{copy.colorThemeDescription}</small>
+          </div>
+          <div className="theme-picker" role="radiogroup" aria-label={copy.colorTheme}>
+            {COLOR_THEMES.map(theme => (
+              <label key={theme.id} className="theme-choice" style={{
+                '--sample-bg': theme.palette.bg0, '--sample-surface': theme.palette.bg3,
+                '--sample-start': theme.start, '--sample-end': theme.end
+              } as React.CSSProperties}>
+                <input type="radio" name="color-theme" checked={settings.accentIndex === theme.index}
+                  value={theme.index} onChange={() => onSelectTheme(theme.index)} />
+                <span className="theme-landscape" aria-hidden="true">
+                  <span className="theme-sun" />
+                  <span className="theme-check"><Icon name="check" size={13} strokeWidth={2.6} /></span>
+                </span>
+                <span>{settings.language === 'zh' ? theme.nameZh : theme.name}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <ThemeOptions change={change}/>
         <SettingRow label={copy.backgroundImage} description={copy.backgroundImageDescription}>
           <div className="settings-background-controls">
             <SettingsSwitch
@@ -1013,148 +731,6 @@ function AppearancePanel({ value, onChange, onSelectTheme, copy }: {
           />
         </SettingRow>
       </SettingsGroup>
-      <SettingsGroup title={copy.appearanceMotionGroup}>
-        <div className="settings-toggle-grid">
-          <div className="settings-toggle-card">
-            <span>{copy.startupAnimation}</span>
-            <SettingsSwitch checked={value.startupAnimationEnabled} label={copy.startupAnimation} onChange={(checked) => onChange((draft) => ({ ...draft, startupAnimationEnabled: checked }))} />
-          </div>
-          <div className="settings-toggle-card">
-            <span>{copy.reduceTransparency}</span>
-            <SettingsSwitch checked={value.reduceTransparency} label={copy.reduceTransparency} onChange={(checked) => onChange((draft) => ({ ...draft, reduceTransparency: checked }))} />
-          </div>
-          <div className="settings-toggle-card">
-            <span>{copy.reduceMotion}</span>
-            <SettingsSwitch checked={value.reducedMotion} label={copy.reduceMotion} onChange={(checked) => onChange((draft) => ({ ...draft, reducedMotion: checked }))} />
-          </div>
-        </div>
-      </SettingsGroup>
-    </div>
-  )
-}
-
-interface SettingsSelectOption {
-  value: string
-  label: string
-  fontFamily?: string
-  image?: string
-  imageOnly?: boolean
-  swatch?: readonly [string, string]
-}
-
-interface AppIconOption {
-  value: string
-  label: string
-  dataUrl: string
-}
-
-function SettingsSelect({
-  label,
-  value,
-  options,
-  onChange,
-  className = '',
-  disabled = false
-}: {
-  label: string
-  value: string
-  options: SettingsSelectOption[]
-  onChange: (value: string) => void
-  className?: string
-  disabled?: boolean
-}) {
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value))
-  const selected = options[selectedIndex] ?? options[0]
-
-  useEffect(() => {
-    if (disabled) setOpen(false)
-  }, [disabled])
-
-  useEffect(() => {
-    if (!open) return
-    const frame = window.requestAnimationFrame(() => optionRefs.current[selectedIndex]?.focus())
-    return () => window.cancelAnimationFrame(frame)
-  }, [open, selectedIndex])
-
-  const choose = (nextValue: string) => {
-    onChange(nextValue)
-    setOpen(false)
-    window.requestAnimationFrame(() => triggerRef.current?.focus())
-  }
-
-  const moveOptionFocus = (currentIndex: number, offset: number) => {
-    const nextIndex = (currentIndex + offset + options.length) % options.length
-    optionRefs.current[nextIndex]?.focus()
-  }
-
-  return (
-    <div className={`settings-font-select settings-custom-select ${className}`.trim()} ref={rootRef} data-open={open ? 'true' : 'false'}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="settings-font-select-trigger"
-        disabled={disabled}
-        aria-label={label}
-        data-tooltip={label}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        onClick={() => setOpen((visible) => !visible)}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault()
-            setOpen(true)
-          }
-          if (event.key === 'Escape') setOpen(false)
-        }}
-      >
-        <span className="settings-select-option-main">
-          {selected?.swatch && <span className="settings-theme-swatch" aria-hidden="true" style={{ backgroundImage: 'linear-gradient(135deg, ' + selected.swatch.join(', ') + ')' }} />}
-          {selected?.image && <img className="settings-select-image-preview" src={selected.image} alt="" />}
-          {!selected?.imageOnly && <span style={selected?.fontFamily ? { fontFamily: selected.fontFamily } : undefined}>{selected?.label ?? ''}</span>}
-        </span>
-        <Icon name={open ? 'chevronUp' : 'chevronDown'} size={18} />
-      </button>
-      <FloatingMenu
-        open={open}
-        anchorRef={rootRef}
-        onClose={() => setOpen(false)}
-        className={`settings-font-menu settings-select-menu ${className}`.trim()}
-        role="listbox"
-        ariaLabel={label}
-        maxHeight={224}
-      >
-          {options.map((option, index) => (
-            <button
-              ref={(node) => { optionRefs.current[index] = node }}
-              type="button"
-              role="option"
-              aria-selected={value === option.value}
-              aria-label={option.label}
-              data-tooltip={option.label}
-              className={value === option.value ? 'selected' : ''}
-              key={option.value}
-              onClick={() => choose(option.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'ArrowDown') { event.preventDefault(); moveOptionFocus(index, 1) }
-                if (event.key === 'ArrowUp') { event.preventDefault(); moveOptionFocus(index, -1) }
-                if (event.key === 'Home') { event.preventDefault(); optionRefs.current[0]?.focus() }
-                if (event.key === 'End') { event.preventDefault(); optionRefs.current[options.length - 1]?.focus() }
-                if (event.key === 'Escape') { event.preventDefault(); setOpen(false); triggerRef.current?.focus() }
-              }}
-            >
-              <span className="settings-select-option-main">
-                {option.swatch && <span className="settings-theme-swatch" aria-hidden="true" style={{ backgroundImage: 'linear-gradient(135deg, ' + option.swatch.join(', ') + ')' }} />}
-                {option.image && <img className="settings-select-image-preview" src={option.image} alt="" />}
-                {!option.imageOnly && <span style={option.fontFamily ? { fontFamily: option.fontFamily } : undefined}>{option.label}</span>}
-              </span>
-              {value === option.value && <Icon name="check" size={17} />}
-            </button>
-          ))}
-      </FloatingMenu>
     </div>
   )
 }
@@ -1206,7 +782,6 @@ function AboutPanel({
   onCheck: () => Promise<void>
   onOpenUpdate: () => void
 }) {
-  const { appIconUrl } = useRuntime()
   const isChecking = checking || updateStatus.status === 'checking'
   const updateMessage = updateStatus.status === 'available'
     ? copy.updateAvailableFor(updateStatus.version ?? '-')
@@ -1233,7 +808,7 @@ function AboutPanel({
   return (
     <div className="settings-about-content">
       <div className="settings-about-summary">
-        <div className="settings-about-mark"><img src={appIconUrl ?? bundledAppIconUrl} alt="Aurora Player" className="aurora-icon-animated" /></div>
+        <div className="settings-about-mark"><img src={bundledAppIconUrl} alt="Aurora Player" className="aurora-icon-animated" /></div>
         <div className="settings-about-list">
           {rows.map(([label, detail]) => (
             <div className="settings-about-row" key={label}>
@@ -1332,63 +907,55 @@ function FormatGroup({ label, extensions }: { label: string; extensions: readonl
   )
 }
 
-function SettingRow({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
-  return (
-    <div className="settings-row">
-      <div className="settings-row-copy">
-        <span className="settings-row-label">
-          <span>{label}</span>
-          {description && <SettingsHelp label={label} description={description} />}
-        </span>
-      </div>
-      <div className="settings-row-control">{children}</div>
-    </div>
-  )
-}
-
-function SettingsHelp({ label, description }: { label: string; description: string }) {
-  return (
-    <span className="settings-help">
-      <button type="button" className="settings-help-trigger" aria-label={label} data-tooltip={description}>
-        <Icon name="help" size={16} strokeWidth={1.8} />
-      </button>
-    </span>
-  )
-}
-
-function SettingsGroup({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="settings-group">
-      <h3 className="settings-group-title">{title}</h3>
-      <div className="settings-group-rows">{children}</div>
-    </section>
-  )
-}
-
-function SettingsSwitch({ checked, label, onChange }: { checked: boolean; label: string; onChange: (checked: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      className={`settings-switch ${checked ? 'on' : ''}`}
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      data-tooltip={label}
-      onClick={() => onChange(!checked)}
-    >
-      <span />
-    </button>
-  )
-}
-
-function SegmentedControl({ label, options, selected, onSelect }: { label: string; options: { value: string; label: string }[]; selected: string; onSelect: (selected: string) => void }) {
-  return (
-    <div className="settings-segmented" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button type="button" key={option.value} className={selected === option.value ? 'active' : ''} aria-pressed={selected === option.value} data-tooltip={option.label} aria-label={option.label} onClick={() => onSelect(option.value)}>
-          {option.label}
-        </button>
-      ))}
-    </div>
-  )
+function MotionPanel({value,copy,change}:{value:AppSettingsData;copy:SettingsCopy;change:(patch:Partial<AppSettingsData>)=>void}) {
+  const quality = useVisualQuality()
+  const systemReducedMotion = useSystemReducedMotion()
+  const zh = value.language === 'zh'
+  const preview = useRef<HTMLDialogElement>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const previewLabel = zh ? '预览启动动画' : 'Preview intro'
+  return <div className="settings-rows">
+      <dialog ref={preview} className="startup-preview" aria-label={previewLabel}
+        onClose={()=>setPreviewing(false)} onKeyDown={event=>event.stopPropagation()}>
+        {previewing && <StartupAnimation enabled ready mode={quality === 'saver' ? 'quick' : value.startupMode}
+          accent={value.accentOverride} accentIndex={value.accentIndex} fontFamily={value.fontFamily}
+          fontSize={value.fontSize} reducedMotion={systemReducedMotion || value.reducedMotion}
+          onFinished={()=>preview.current?.close()}/>}
+      </dialog>
+      <SettingsGroup title={copy.appearanceMotionGroup}>
+        <SettingRow label={copy.quality} hint={value.visualQuality === 'auto'
+          ? copy.qualityAuto(copy.qualityNames[quality])
+          : copy.qualityHelp[value.visualQuality]}>
+          <SettingsSelect
+            label={copy.quality}
+            value={value.visualQuality}
+            options={(['auto', 'high', 'balanced', 'saver'] as const).map(mode => ({
+              value: mode, label: copy.qualityNames[mode]
+            }))}
+            onChange={mode => change({ visualQuality: mode as AppSettingsData['visualQuality'] })}
+          />
+        </SettingRow>
+        <SettingRow label={copy.reduceMotion} hint={systemReducedMotion ? copy.systemMotion : copy.motionHint}>
+          <SettingsSwitch checked={value.reducedMotion} label={copy.reduceMotion}
+            onChange={checked => change({ reducedMotion: checked })} />
+        </SettingRow>
+        <SettingRow label={copy.startupAnimation} hint={value.startupAnimationEnabled && (value.reducedMotion || systemReducedMotion) ? copy.staticIntro : copy.startupHint}>
+          <div className="tool-line">
+            <button type="button" className="settings-button intro-preview-button" aria-label={previewLabel}
+              data-tooltip={previewLabel} onClick={()=>{preview.current?.showModal(); setPreviewing(true)}}>
+              <Icon name="play" size={14}/>{zh?'预览':'Preview'}
+            </button>
+            <SettingsSwitch checked={value.startupAnimationEnabled} label={copy.startupAnimation}
+              onChange={checked => change({ startupAnimationEnabled: checked })} />
+          </div>
+        </SettingRow>
+        {value.startupAnimationEnabled && <SettingRow label={zh?'启动样式':'Intro style'}>
+          <SettingsSelect label={copy.startupAnimation} value={value.startupMode} options={['quick','simple','full'].map((mode,i)=>({value:mode,label:zh?['快速','简洁','完整'][i]:['Quick','Simple','Full'][i]}))} onChange={mode=>change({startupMode:mode as AppSettingsData['startupMode']})}/>
+        </SettingRow>}
+        <SettingRow label={copy.reduceTransparency} hint={copy.transparencyHint}>
+          <SettingsSwitch checked={value.reduceTransparency} label={copy.reduceTransparency}
+            onChange={checked => change({ reduceTransparency: checked })} />
+        </SettingRow>
+      </SettingsGroup>
+  </div>
 }

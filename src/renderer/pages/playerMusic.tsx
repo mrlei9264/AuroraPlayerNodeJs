@@ -1,8 +1,10 @@
+import { useSystemReducedMotion } from '../core/systemMotion'
+import { useVisualQuality } from '../core/visualQuality'
+import { useArtworkTint } from '../shared/artworkTint'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRuntime } from '../core/runtime'
 import { coverUrl } from '../core/player'
 import { LiquidGlass, useLiquidGlassScene } from '../shared/liquidGlass'
-import { ToastHost } from '../shell/notifications'
 import { HudHost } from '../shell/shell'
 import { Icon } from '../core/icons'
 import { I } from '../../shared/channels'
@@ -27,23 +29,34 @@ const visualizerOrigin = /^https?:/.test(visualizerUrl) ? new URL(visualizerUrl)
 
 export function MusicPlayerPage() {
   const {
-    t, session, preparingPlayback, library, lyrics, theme, settings, engine, appIconUrl,
+    t, session, preparingPlayback, library, lyrics, theme, settings, engine,
     togglePlayPause, playPrevious, playNext, setVolume, toggleMute, seek,
     setRepeat, setShuffle, loadLyrics, leavePlayer, retryPlayback, beginSeek, commitSeek,
     windowMinimize, windowMaximizeToggle, windowClose, win
-  } = useRuntime()
+  } = useRuntime('t', 'session', 'preparingPlayback', 'library', 'lyrics', 'theme', 'settings', 'engine', 'togglePlayPause', 'playPrevious', 'playNext', 'setVolume', 'toggleMute', 'seek', 'setRepeat', 'setShuffle', 'loadLyrics', 'leavePlayer', 'retryPlayback', 'beginSeek', 'commitSeek', 'windowMinimize', 'windowMaximizeToggle', 'windowClose', 'win')
+  const reducedMotion = useSystemReducedMotion() || settings.reducedMotion
+  const quality = useVisualQuality()
+  const [visible, setVisible] = useState(() => !document.hidden)
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden)
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [])
+  const showSpectrum = visible && quality !== 'saver'
   const visualizerRef = useRef<HTMLIFrameElement>(null)
   const { sceneRef, contentRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
   const [visualizerDynamics] = useState(() => new AudioVisualizerDynamics())
   const pendingSpectrumRef = useRef<VisualizerAudioFrame | null>(null)
   const playingRef = useRef(false)
-  const beatMotionEnabledRef = useRef(!settings.reducedMotion)
+  const beatMotionEnabledRef = useRef(!reducedMotion)
   const visualizerReadyRef = useRef(false)
   const [visualizerReady, setVisualizerReady] = useState(false)
   const [audioFeatures, setAudioFeatures] = useState<MediaAudioFeatures | null>(null)
 
   const preparing = preparingPlayback !== null
   const item = preparing ? undefined : library.find((candidate) => candidate.id === session.mediaId)
+  const artwork = item?.coverPath ? coverUrl(item.coverPath) : null
+  const tint = useArtworkTint(artwork)
   const fallbackTitle = displayFileName(item?.fileName)
   const title = preparingPlayback?.title || displayMediaText(item?.title) || fallbackTitle || t('unknown')
   const fileTitle = fallbackTitle || title
@@ -82,7 +95,7 @@ export function MusicPlayerPage() {
   }, [])
 
   const visualizerPalette = useMemo(() => {
-    return audioVisualizerPaletteForColorTheme(theme.accentIndex)
+    return { ...audioVisualizerPaletteForColorTheme(theme.accentIndex), accent: theme.colors.accent }
   }, [theme])
 
   useEffect(() => {
@@ -90,8 +103,8 @@ export function MusicPlayerPage() {
   }, [playing, buffering, session.seeking, session.muted, session.volume])
 
   useEffect(() => {
-    beatMotionEnabledRef.current = !settings.reducedMotion
-  }, [settings.reducedMotion])
+    beatMotionEnabledRef.current = !reducedMotion
+  }, [reducedMotion])
 
   useEffect(() => {
     visualizerReadyRef.current = visualizerReady
@@ -112,6 +125,11 @@ export function MusicPlayerPage() {
   }, [session.mediaId, visualizerDynamics])
 
   useEffect(() => {
+    if (!showSpectrum) {
+      setVisualizerReady(false)
+      pendingSpectrumRef.current = null
+      return
+    }
     return engine.onSpectrum((samples) => {
       const audio = visualizerDynamics.process(samples, playingRef.current)
       if (!beatMotionEnabledRef.current) audio.beat = 0
@@ -122,14 +140,14 @@ export function MusicPlayerPage() {
       }
       frame.postMessage({ type: 'aurora-audio-spectrum', ...audio }, visualizerOrigin)
     })
-  }, [engine, visualizerDynamics])
+  }, [engine, visualizerDynamics, showSpectrum])
 
   useEffect(() => {
     const frame = visualizerRef.current?.contentWindow
     if (!frame) return
     const properties = {
       palette: { value: visualizerPalette }, showPlayerController: { value: false }, showAlbumCover: { value: false },
-      gridSize: { value: 112 }, audioIntensity: { value: 0.95 }, responseRange: { value: 0.86 },
+      gridSize: { value: quality === 'high' ? 112 : 72 }, audioIntensity: { value: 0.95 }, responseRange: { value: 0.86 },
       cameraDistance: { value: 88 }, cameraAngleX: { value: 116 }, cameraAngleY: { value: 24 },
       // Beat detection is shared by both backends; disable the scene's second
       // detector so one drum hit cannot trigger two competing ripple effects.
@@ -140,7 +158,7 @@ export function MusicPlayerPage() {
     frame.postMessage({ type: 'aurora-visualizer-config', properties }, visualizerOrigin)
     const retry = window.setTimeout(() => frame.postMessage({ type: 'aurora-visualizer-config', properties }, visualizerOrigin), 500)
     return () => window.clearTimeout(retry)
-  }, [visualizerReady, visualizerPalette])
+  }, [visualizerReady, visualizerPalette, quality])
 
   const technical = useMemo(
     () => technicalLabels(item?.fileName ?? '', item?.fileSize ?? 0, duration, audioFeatures),
@@ -151,8 +169,9 @@ export function MusicPlayerPage() {
     [theme.colors.accent, theme.colors.accentEnd, theme.colors.fg0]
   )
   const rootStyle = {
+    ...tint.style,
     '--audio-progress': `${progress}%`, '--audio-volume': `${volume}%`, '--audio-accent': theme.colors.accent,
-    '--audio-accent-start': theme.colors.accentStart, '--audio-accent-end': theme.colors.accentEnd,
+    '--audio-accent-start': 'var(--art-highlight)', '--audio-accent-end': theme.colors.accentEnd,
     '--audio-accent-soft': theme.colors.accentSoft,
     '--audio-ink': theme.colors.fg0,
     '--audio-copy': theme.colors.fg1,
@@ -178,7 +197,7 @@ export function MusicPlayerPage() {
   }
 
   return (
-    <div ref={sceneRef} data-liquid-scene="" className={`music-player immersive-audio-player ${theme.isDark ? 'audio-dark' : 'audio-light'}`} style={rootStyle}>
+    <div ref={sceneRef} data-liquid-scene="" className={`music-player immersive-audio-player artwork-scene ${theme.isDark ? 'audio-dark' : 'audio-light'}`} style={rootStyle}>
       <div className="audio-player-drag-region" />
 
       <div className="audio-window-actions">
@@ -191,15 +210,15 @@ export function MusicPlayerPage() {
 
       <div ref={contentRef} className="prism-audio-canvas" aria-hidden="true">
         <div className="audio-ambient" />
-        {item?.coverPath && <img className="prism-audio-cover" src={coverUrl(item.coverPath)} alt="" draggable={false} />}
-        <div className="audio-visualizer-shell">
+        {artwork && <img key={artwork} className="prism-audio-cover" crossOrigin="anonymous" onLoad={tint.onLoad} onError={(e) => { e.currentTarget.hidden = true }} src={artwork} alt="" draggable={false} />}
+        {showSpectrum && <div className="audio-visualizer-shell">
           <iframe ref={visualizerRef} className={visualizerReady ? 'ready' : ''} src={visualizerUrl} title="Audio spectrum visualization" tabIndex={-1} sandbox="allow-scripts allow-same-origin" />
           <div className="audio-visualizer-scrim" />
-        </div>
+        </div>}
       </div>
 
       {(preparing || (networkMedia && buffering)) && (
-        <NetworkMediaLoader label={t(preparingPlayback?.label ?? 'loadingNetworkMedia')} bytesPerSecond={session.networkSpeed ?? 0} showSpeed={!preparing} iconUrl={appIconUrl} />
+        <NetworkMediaLoader label={t(preparingPlayback?.label ?? 'loadingNetworkMedia')} bytesPerSecond={session.networkSpeed ?? 0} showSpeed={!preparing} />
       )}
 
       {!preparing && session.phase === 'error' && (
@@ -221,7 +240,7 @@ export function MusicPlayerPage() {
             progress={progress}
             colors={titleColors}
             fontFamily={titleFontFamily}
-            reducedMotion={settings.reducedMotion}
+            reducedMotion={reducedMotion}
             snapToProgress={session.paused || session.seeking}
           />
           <div className="audio-artist">{artist}</div>
@@ -239,20 +258,20 @@ export function MusicPlayerPage() {
           key={session.mediaId}
           lyrics={lyrics}
           session={session}
-          reducedMotion={settings.reducedMotion}
+          reducedMotion={reducedMotion}
           label={t('lyrics')}
           emptyLabel={t('lyricsNotFound')}
         />
       </main>
 
       <HudHost />
-      <ToastHost playback />
 
       <section className="audio-control-console" aria-label={t('playbackControls')}>
         <div className="audio-progress-row">
           <span>{formatTime(session.position)}</span>
           <input className="audio-progress-input" type="range" min={0} max={Math.max(duration, 0.01)} step={0.05}
             value={Math.min(session.position, Math.max(duration, 0.01))} aria-label={t('playbackProgress')}
+            aria-valuetext={formatTime(session.position) + ' / ' + formatTime(duration)}
             onPointerDown={beginSeek}
             onPointerUp={commitSeek}
             onPointerCancel={commitSeek}
@@ -444,8 +463,6 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
     if (!canvas) return
     let frame = 0
     const totalOutlineLength = glyphSpans.at(-1)?.end ?? 0
-    const mediaReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const shouldReduceMotion = reducedMotion || mediaReducedMotion
 
     const draw = (value: number, now: number, snapLayout = false) => {
       const bounded = Math.min(1, Math.max(0, value))
@@ -459,7 +476,7 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
         drawnLength,
         metrics.virtualWidth,
         now,
-        snapLayout || shouldReduceMotion
+        snapLayout || reducedMotion
       )
       drawTitleCanvas(canvas, title, glyphs, preparedContours, bounded, totalOutlineLength, colors, outlineFont, metrics, motion)
       return motion.animating
@@ -476,7 +493,7 @@ function AnimatedTitleCanvas({ title, glyphs, outlines, progress, colors, outlin
     resizeObserver.observe(canvas)
 
     const progressDelta = Math.abs(progress - displayedProgressRef.current)
-    const shouldSnap = !initializedRef.current || shouldReduceMotion || snapToProgress || progressDelta >= TITLE_SEEK_SNAP_THRESHOLD
+    const shouldSnap = !initializedRef.current || reducedMotion || snapToProgress || progressDelta >= TITLE_SEEK_SNAP_THRESHOLD
     if (shouldSnap) {
       initializedRef.current = true
       draw(progress, performance.now(), true)

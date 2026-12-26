@@ -119,7 +119,6 @@
   padding: 0 11px; min-height: 38px;
   color: var(--fg2); background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
 }
-.library-query-field:focus-within { border-color: var(--accent); }
 .library-query-field input { min-width: 0; width: 100%; height: 36px; background: transparent; border: 0; color: var(--fg0); font: inherit; font-size: 12px; }
 .library-query-field input::-webkit-search-cancel-button { display: none; }
 .library-query-field input::placeholder { color: var(--fg2); }
@@ -241,13 +240,6 @@
   box-shadow: inset 0 1px 3px rgba(0,0,0,.07);
   transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
 }
-:root .library-workspace .library-query-field:focus-within {
-  border-color: var(--library-selection-edge);
-  background: var(--library-panel);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 8%, transparent);
-}
-:root .library-workspace .library-query-field input:focus,
-:root .library-workspace .library-query-field input:focus-visible { outline: none !important; box-shadow: none; }
 :root .library-workspace .library-source-filter { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; }
 :root .library-workspace .library-source-filter > svg { color: var(--fg2); }
 :root .library-workspace .library-source-filter[aria-expanded="true"] { border-color: var(--library-selection-edge); background: var(--library-raised); }
@@ -327,7 +319,6 @@
 :root .library-workspace .library-action:hover,
 :root .library-workspace .library-source-filter:hover { filter: brightness(1.12); }
 :root .library-workspace .library-query-field { min-height: 42px; background: var(--library-panel); border-color: transparent; box-shadow: none; }
-:root .library-workspace .library-query-field:focus-within { border-color: var(--library-selection-edge); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 8%, transparent); }
 :root .library-workspace .library-query-field input { font-size: calc(14px * var(--font-scale, 1)); height: 40px; }
 :root .library-workspace .library-sort-select { height: 38px; padding-left: 3px; border-color: transparent; background: var(--library-panel); }
 :root .library-workspace .library-sort-trigger { height: 36px; }
@@ -395,6 +386,7 @@
   backdrop-filter: blur(16px);
 }
 #root .cinema-library-shell .library-query-field input { color: var(--fg0); }
+#root .cinema-library-shell .library-query-field:focus-within > svg { color: var(--accent); }
 #root .cinema-library-shell .library-organize-row { flex-wrap: wrap; border-bottom: 1px solid color-mix(in srgb, var(--accent-end) 17%, transparent); padding-bottom: 14px; }
 #root .cinema-library-shell .library-file-viewport {
   /* Keep the outer cards' hover surface inside the scroll clip. */
@@ -433,7 +425,7 @@
   background: color-mix(in srgb, var(--accent) 5%, var(--bg1));
   opacity: 0;
   pointer-events: none;
-  transition: opacity 480ms ease-in-out, background-color 620ms ease-in-out;
+  transition: opacity var(--m-fast), background-color var(--m-normal);
 }
 #root .cinema-library-shell .library-collection-head::before { bottom: -8px; }
 #root .cinema-library-shell .library-file-card:focus-within::before,
@@ -451,9 +443,9 @@
 #root .cinema-library-shell .library-file-art,
 #root .cinema-library-shell .library-file-art.audio-art,
 #root .cinema-library-shell .library-collection-art {
-  aspect-ratio: 16 / 9;
+  aspect-ratio: var(--library-art-ratio, 16 / 9);
   border: 1px solid color-mix(in srgb, var(--fg0) 11%, transparent);
-  border-radius: 9px;
+  border-radius: var(--media-radius);
   background: color-mix(in srgb, var(--bg0) 88%, var(--surface));
   box-shadow: 0 1px 0 color-mix(in srgb, var(--fg0) 5%, transparent);
   transition: border-color 200ms ease, box-shadow 220ms ease;
@@ -463,7 +455,7 @@
 }
 #root .cinema-library-shell .library-file-card:hover .library-file-art,
 #root .cinema-library-shell .library-collection-summary:hover .library-collection-art {
-  border-color: color-mix(in srgb, var(--fg0) 28%, transparent);
+  border-color: var(--accent);
   box-shadow: 0 8px 22px rgb(0 0 0 / .18);
 }
 #root .cinema-library-shell .library-file-art img {
@@ -482,12 +474,10 @@
   width: 21px;
   height: 21px;
   padding: 12px;
-  color: #fff;
-  background: color-mix(in srgb, var(--bg0) 62%, transparent);
-  border: 1px solid rgb(255 255 255 / .22);
+  color: var(--bg0);
+  background: var(--fg0);
+  border: 0;
   border-radius: 50%;
-  box-shadow: 0 10px 28px rgb(0 0 0 / .3);
-  backdrop-filter: blur(10px);
   transform: scale(.9);
   transition: transform 240ms cubic-bezier(.16, 1, .3, 1);
 }
@@ -501,10 +491,9 @@
   padding: 2px 6px;
   border: 0;
   border-radius: 4px;
-  color: rgb(255 255 255 / .56);
-  background: rgb(0 0 0 / .58);
-  backdrop-filter: blur(6px);
-  font-size: calc(11px * var(--font-scale, 1));
+  color: white;
+  background: rgb(3 7 15 / .75);
+  font-size: calc(var(--text-sm) * var(--font-scale, 1));
   font-weight: 500;
 }
 #root .cinema-library-shell .library-playback-badge {
@@ -529,8 +518,8 @@
   background: var(--accent-end);
 }
 #root .cinema-library-shell .library-file-card.is-current .library-file-duration { color: #fff; }
-#root .cinema-library-shell .library-card-progress { height: 2px; opacity: 1; background: rgb(0 0 0 / .3); }
-#root .cinema-library-shell .library-card-progress > span { background: var(--accent-end); }
+#root .cinema-library-shell .library-card-progress { height: var(--media-progress-height); opacity: 1; background: rgb(0 0 0 / .3); }
+#root .cinema-library-shell .library-card-progress > span { background: var(--accent-gradient); }
 #root .cinema-library-shell .library-card-selection {
   top: 8px;
   left: 8px;
@@ -571,7 +560,7 @@
   align-items: center;
   gap: 5px;
   margin: 0;
-  color: color-mix(in srgb, var(--fg1) 62%, transparent);
+  color: var(--fg2);
   font-size: calc(13px * var(--font-scale, 1));
   line-height: 1.5;
 }
@@ -606,8 +595,19 @@
 #root .cinema-library-shell .library-file-card:hover .library-card-actions > button,
 #root .cinema-library-shell .library-file-card:focus-within .library-card-actions > button { opacity: 1; }
 #root .cinema-library-shell .library-card-actions > button:hover { color: var(--fg0); background: color-mix(in srgb, var(--fg0) 8%, transparent); }
-#root .cinema-library-shell .library-card-actions > button.is-favorite { opacity: 1; color: #e8c37e; }
-#root .cinema-library-shell .library-card-actions > button.is-favorite:hover { color: #f4d38a; background: color-mix(in srgb, #f4d38a 12%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.reduce-motion) .aurora-frame:not([data-quality='saver']) .library-card-favorite.is-favorite:focus > svg {
+    animation: favorite-beat 300ms ease-out;
+  }
+}
+@keyframes favorite-beat {
+  0% { transform: scale(.8); }
+  42% { transform: scale(1.24) rotate(-7deg); }
+  75% { transform: scale(.96); }
+  100% { transform: none; }
+}
+#root .cinema-library-shell .library-card-actions > button.is-favorite { opacity: 1; color: var(--accent); }
+#root .cinema-library-shell .library-card-actions > button.is-favorite:hover { color: var(--accent-end); background: color-mix(in srgb, var(--accent-end) 12%, transparent); }
 
 #root .cinema-library-shell .library-collection { position: relative; }
 #root .cinema-library-shell .library-collection-head { position: relative; }
@@ -852,3 +852,39 @@
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   box-shadow: 0 16px 40px rgb(0 0 0 / .38);
 }
+
+#root .cinema-library-shell .poster-view .library-file-copy { padding-right: 4px; }
+#root .cinema-library-shell .poster-view .library-card-actions {
+  top: 9px;
+  right: 9px;
+  bottom: auto;
+}
+#root .cinema-library-shell .poster-view .library-card-actions > button {
+  background: rgb(5 10 20 / .78);
+  border-radius: 50%;
+}
+#root .cinema-library-shell .poster-view .library-file-art > img { object-position: 50% 40%; }
+#root .cinema-library-shell .poster-view .library-file-art::after {
+  background: linear-gradient(transparent 64%, rgb(0 0 0 / .52));
+}
+#root .cinema-library-shell .library-file-art > .media-artwork-fallback {
+  color: var(--accent-end);
+  background: radial-gradient(ellipse at 20% 0, var(--accent-soft), transparent 74%), var(--surface);
+}
+
+.library-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 28px; }
+.poster-size {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 4px 12px;
+  font-size: calc(var(--text-md) * var(--font-scale, 1));
+  color: var(--fg2);
+}
+.poster-size input[type="range"] { width: clamp(88px, 10vw, 150px); }
+#root .cinema-library-shell .library-playback-badge.watched {
+  background: color-mix(in srgb, var(--bg0) 85%, transparent);
+  color: var(--accent);
+  font-size: calc(var(--text-sm) * var(--font-scale, 1));
+}
+#root .cinema-library-shell .library-playback-badge.watched::before { display: none; }

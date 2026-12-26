@@ -1,6 +1,10 @@
+import { PageBackButton } from '../shared/pageBackButton'
+import { openTools } from '../shell/toolEvents'
+import { useVideoArtwork } from '../shared/videoArtwork'
 import React, { useEffect, useState } from 'react'
 import { LiquidGlass } from '../shared/liquidGlass'
 import { displayMediaTitle, formatTime, isBlurayMedia, type MediaTrackCatalog } from '../../shared/types'
+import { getResumePosition } from '../../shared/playback'
 import { I } from '../../shared/channels'
 import { Icon } from '../core/icons'
 import { coverUrl } from '../core/player'
@@ -34,8 +38,8 @@ const COPY = {
   }
 } as const
 
-export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
-  const { settings, library, navigate, play, openPath } = useRuntime()
+export function MediaDetailsPage({ mediaId, fromHome }: { mediaId: number; fromHome: boolean }) {
+  const { settings, library, navigate, play, openPath, t, session } = useRuntime('settings', 'library', 'navigate', 'play', 'openPath', 't', 'session')
   const copy = COPY[settings.language]
   const item = library.find((candidate) => candidate.id === mediaId)
   const [trackState, setTrackState] = useState<{ mediaId: number; catalog: MediaTrackCatalog } | null>(null)
@@ -57,13 +61,20 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
   const title = item ? displayMediaTitle(music?.title || item.title, item.fileName) : ''
   const artist = music?.artist || item?.artist || ''
   const album = music?.album || item?.album || ''
-  const artwork = item?.coverPath ? coverUrl(item.coverPath) : ''
-  const backButton = <button type="button" className="page-back-button" aria-label={copy.back} data-tooltip={copy.back} onClick={() => navigate({ section: 'library' })}><Icon name="chevronLeft" size={19} /></button>
+  const { poster, fanart } = useVideoArtwork(item)
+  const [badPoster, setBadPoster] = useState('')
+  const cover = item?.coverPath ? coverUrl(item.coverPath) : ''
+  const artwork = poster && badPoster !== poster ? poster : cover
+  const backdrop = fanart || cover
+  const backLabel = fromHome ? t('backHome') : copy.back
+  const backButton = <PageBackButton label={backLabel} onBack={() => navigate({ section: fromHome ? 'home' : 'library' })} />
 
   if (!item) {
     return <main className="media-details-page"><header className="media-details-toolbar">{backButton}</header></main>
   }
 
+  const active = !session.idle && session.loaded && session.mediaId === item.id
+  const resume = getResumePosition(item, settings.resumePlayback)
   const resolution = tracks?.width && tracks.height ? `${tracks.width} × ${tracks.height}` : '—'
   const hasVideoPreviews = !item.isAudio && !item.isImage && !isBlurayMedia(item)
   const audioTracks = tracks?.audio ?? []
@@ -84,14 +95,15 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
 
   return (
     <main className="media-details-page">
-      <div className="media-details-backdrop" style={artwork ? { backgroundImage: `url("${artwork}")` } : undefined} />
+      <div className="media-details-backdrop" style={backdrop ? { backgroundImage: `url("${backdrop}")` } : undefined} />
       <header className="media-details-toolbar">
         {backButton}
+        <button type="button" className="btn" onClick={()=>openTools('edit',[item.id])}><Icon name="edit" size={16}/>{t('edit')}</button>
       </header>
 
       <section className={`media-details-hero ${hasVideoPreviews ? 'has-preview' : ''}`}>
         <div className={`media-details-art ${item.isAudio ? 'audio' : ''}`}>
-          {item.isAudio ? <AudioArtwork artwork={artwork || null} seed={item.id} /> : artwork ? <img src={artwork} alt="" /> : <div className="media-details-art-fallback"><Icon name="video" size={46} /></div>}
+          {item.isAudio ? <AudioArtwork artwork={artwork || null} seed={item.id} /> : artwork ? <img src={artwork} alt="" onError={() => setBadPoster(artwork)} /> : <div className="media-details-art-fallback"><Icon name="video" size={46} /></div>}
           {!item.isAudio && !item.isImage && <CoverGenerationIndicator mediaId={item.id} />}
         </div>
         <div className="media-details-heading">
@@ -102,7 +114,10 @@ export function MediaDetailsPage({ mediaId }: { mediaId: number }) {
             <span><Icon name={item.isAudio ? 'music' : 'video'} size={14} />{item.isAudio ? copy.audio : copy.video}</span>
           </div>
           <div className="media-details-actions">
-            <button className="media-details-play" disabled={!item.sourceAvailable} onClick={() => void play([item.id], 0)}><Icon name="play" size={17} />{copy.play}</button>
+            <button className="media-details-play" disabled={!item.sourceAvailable} onClick={() => active ? navigate({ section: 'player' }) : void play([item.id], 0)}>
+              <Icon name="play" size={17} />
+              {active ? t('openPlayer') : resume > 0 ? t('resume') + ' · ' + formatTime(resume) : copy.play}
+            </button>
           </div>
           {!item.sourceAvailable && <div className="media-details-unavailable"><Icon name="alert" size={16} />{copy.unavailable}</div>}
         </div>

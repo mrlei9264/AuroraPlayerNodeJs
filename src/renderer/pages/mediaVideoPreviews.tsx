@@ -1,3 +1,4 @@
+import { useVisualQuality } from '../core/visualQuality'
 import React, { useEffect, useRef, useState } from 'react'
 import { glassOverlayRoot, LiquidGlass } from '../shared/liquidGlass'
 import { createPortal } from 'react-dom'
@@ -31,8 +32,13 @@ const COPY = {
 } as const
 
 export function MediaVideoPreviews({ item }: { item: MediaItem }) {
-  const { settings, downloads, confirm } = useRuntime()
+  const { settings, downloads, confirm } = useRuntime('settings', 'downloads', 'confirm')
   const copy = COPY[settings.language]
+  const quality = useVisualQuality()
+  const { playerRoute } = useRuntime('playerRoute')
+  const [requested, setMode] = useState<'small' | 'full' | null>(null)
+  const automatic = item.protocol === 'local' && quality !== 'saver' && playerRoute.idle
+  const mode = requested ?? (automatic ? 'small' : 'manual')
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<VideoPreviewResult | null>(null)
   const [downloadId, setDownloadId] = useState<number | null>(null)
@@ -44,23 +50,27 @@ export function MediaVideoPreviews({ item }: { item: MediaItem }) {
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
   useEffect(() => {
+    if (mode === 'manual') { setResult(current=>current?.status==='ready'?current:null); return }
     const requestId = crypto.randomUUID()
     let active = true
-    setResult(null)
     setDownloadError(false)
+    setResult({ mediaId: item.id, requestId, frames: [], status: 'generating', total: mode === 'small' ? 6 : 30 })
     const accept = (next: VideoPreviewResult) => {
       if (active && next.mediaId === item.id && next.requestId === requestId) setResult(next)
     }
     const unsubscribe = window.aurora.on<VideoPreviewResult>(E.mediaVideoPreviewsProgress, accept)
-    void p<VideoPreviewResult>(I.mediaVideoPreviews, item.id, requestId, attempt > 0).then(accept).catch(() => accept({
-      mediaId: item.id, requestId, frames: [], total: 30, status: 'error'
+    const generate = () => void p<VideoPreviewResult>(I.mediaVideoPreviews, item.id, requestId, attempt > 0, mode === 'small').then(accept).catch(() => accept({
+      mediaId: item.id, requestId, frames: [], total: mode==='small'?6:30, status: 'error'
     }))
+    // Avoid starting a decoder for transient page visits.
+    const timer = window.setTimeout(generate, requested || attempt ? 0 : 320)
     return () => {
+      window.clearTimeout(timer)
       active = false
       unsubscribe()
       void p(I.mediaVideoPreviewsCancel, requestId).catch(() => {})
     }
-  }, [item.id, item.url, attempt])
+  }, [item.id, item.url, attempt, mode, requested])
 
   useEffect(() => {
     if (downloadId === null) return
@@ -98,7 +108,7 @@ export function MediaVideoPreviews({ item }: { item: MediaItem }) {
     dialog.showModal()
     return () => { if (dialog.open) dialog.close() }
   }, [expanded, image])
-  const generating = !result || result.status === 'generating'
+  const generating = mode !== 'manual' && (!result || result.status === 'generating')
   const downloading = downloadId !== null
   const downloadBusy = downloading || requestingDownload
   const failed = result?.status === 'error'
@@ -112,18 +122,23 @@ export function MediaVideoPreviews({ item }: { item: MediaItem }) {
   return <section className="media-details-preview-panel" aria-label={copy.title} aria-busy={generating || downloadBusy}>
     <LiquidGlass pane />
     <div className="media-details-preview-controls">
-      <button type="button" disabled={generating || downloadBusy} aria-busy={generating || downloadBusy}
+      {generating && result && <button type="button" onClick={() => void p(I.mediaVideoPreviewsCancel, result.requestId)}>{result.frames.length} / {result.total} · {settings.language === 'zh' ? '停止' : 'Stop'}</button>}
+      {mode === 'manual' && !image && <button type="button" onClick={()=>setMode('small')}>{settings.language==='zh'?'预览 6 帧':'Preview 6 frames'}</button>}
+      {mode !== 'full' && !generating && <button type="button" onClick={() => setMode('full')}>
+        {settings.language === 'zh' ? '生成完整预览' : 'Generate full preview'}
+      </button>}
+      {mode !== 'manual' && !generating && <button type="button" disabled={generating || downloadBusy} aria-busy={generating || downloadBusy}
         className={generating || downloadBusy ? 'is-generating' : undefined}
         onClick={() => { if (needsDownload && item.sourceId && item.remotePath) void download(); else setAttempt((value) => value + 1) }}>
         <Icon name="refresh" size={15} />{copy.retry}
-      </button>
+      </button>}
     </div>
     {!downloadBusy && (needsDownload || failed || result?.status === 'cancelled' || downloadError) && <div className="media-details-preview-message" role="status">
       <p>{errorMessage}</p>
     </div>}
     {image
-      ? <button type="button" className="media-details-preview-sheet" aria-label={copy.enlarge} data-tooltip={copy.enlarge} onClick={() => setExpanded(true)}>
-          <img src={image} alt={copy.description} decoding="async" />
+      ? <button type="button" className="media-details-preview-sheet" data-frames={result?.total} aria-label={copy.enlarge} data-tooltip={copy.enlarge} onClick={() => { setExpanded(true); if (result?.total === 6) { setResult(null); setMode('full') } }}>
+          <img src={image} alt={result?.total===6 ? (settings.language==='zh'?'6 帧预览':'6-frame preview') : copy.description} decoding="async" />
         </button>
       : null}
     {image && createPortal(<dialog ref={dialogRef} className="media-details-sheet-dialog" aria-label={copy.title}

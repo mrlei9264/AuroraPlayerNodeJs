@@ -17,6 +17,16 @@ export default defineConfig({
     outDir: resolve(__dirname, 'dist/renderer'),
     emptyOutDir: true,
     target: 'chrome130',
+    rollupOptions: {
+      output: {
+        assetFileNames: asset => asset.names.includes('app_icon.png') ? 'app_icon.png' : 'assets/[name]-[hash][extname]',
+        manualChunks: {
+          react: ['react', 'react-dom/client'],
+          motion: ['motion/react'],
+          glass: ['@glass-sdk/liquid-glass']
+        }
+      }
+    },
     sourcemap: false
   }
 })

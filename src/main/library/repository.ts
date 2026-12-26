@@ -284,12 +284,6 @@ export class LibraryRepository {
     return rows.map((r) => r.media_id)
   }
 
-  saveQueueIds(ids: number[]): void {
-    this.db.prepare('DELETE FROM queue').run()
-    const stmt = this.db.prepare('INSERT INTO queue (position, media_id) VALUES (?, ?)')
-    ids.forEach((id, i) => stmt.run(i, id))
-  }
-
   loadPlaylists(): { id: number; name: string; createdAt: number; mediaIds: number[] }[] {
     const rows = this.db.prepare(
       `SELECT p.id, p.name, p.created_at, pe.media_id

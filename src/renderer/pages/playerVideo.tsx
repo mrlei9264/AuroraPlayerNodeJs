@@ -1,7 +1,8 @@
+import { useControlVisibility } from '../controls/useControlVisibility'
+import { SeekPreview } from '../controls/seekPreview'
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsPresent } from 'motion/react'
 import { LiquidGlass, useLiquidGlassScene } from '../shared/liquidGlass'
-import { ToastHost } from '../shell/notifications'
 import { HudHost } from '../shell/shell'
 import { useRuntime } from '../core/runtime'
 import { Icon, type IconName } from '../core/icons'
@@ -28,7 +29,6 @@ export function VideoPlayerPage() {
   const isPresent = useIsPresent()
   const {
     t,
-    appIconUrl,
     session,
     preparingPlayback,
     engine,
@@ -51,16 +51,15 @@ export function VideoPlayerPage() {
     win,
     windowMinimize,
     windowMaximizeToggle,
-    windowClose
-  } = useRuntime()
+    windowClose,
+    settings
+  } = useRuntime('settings', 't', 'session', 'preparingPlayback', 'engine', 'library', 'tracks', 'togglePlayPause', 'seek', 'beginSeek', 'commitSeek', 'setVolume', 'toggleMute', 'setSpeed', 'selectVideoTrack', 'selectAudioTrack', 'selectSubtitleTrack', 'retryPlayback', 'stopPlayback', 'leavePlayer', 'setFullscreen', 'win', 'windowMinimize', 'windowMaximizeToggle', 'windowClose')
 
   const { sceneRef, contentRef: stageRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
   const consoleRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const hintTimerRef = useRef<number | null>(null)
   const [hint, setHint] = useState<PlayerHint | null>(null)
-  const [controlsHover, setControlsHover] = useState(false)
-  const [topHover, setTopHover] = useState(false)
   const [focusWithin, setFocusWithin] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [openMenu, setOpenMenu] = useState<PlayerMenu | null>(null)
@@ -126,7 +125,8 @@ export function VideoPlayerPage() {
     }
   }, [selectAudioTrack, selectVideoTrack])
   const uiLocked = openMenu !== null || focusWithin || dragging
-  const showChrome = controlsHover || uiLocked
+  const controls = useControlVisibility(win.fullscreen, uiLocked, session.mediaId)
+  const showChrome = controls.visible
   const trackMenus = useMemo<TrackMenuConfig[]>(() => isVideo ? [
     {
       kind: 'video',
@@ -159,15 +159,15 @@ export function VideoPlayerPage() {
     setOpenMenu(null)
     setHoveredChapterIndex(null)
     setFocusedChapterIndex(null)
+    setDragging(false)
     setHint(null)
   }, [preparing, session.mediaId])
 
   useEffect(() => {
-    const defaultVideo = tracks.video.findIndex((track) => track.default)
-    const defaultAudio = tracks.audio.findIndex((track) => track.default)
-    setSelectedVideo(defaultVideo >= 0 ? defaultVideo : 0)
-    setSelectedAudio(defaultAudio >= 0 ? defaultAudio : 0)
-    setSelectedSubtitle(-1)
+    const selection = engine.trackSelection()
+    setSelectedVideo(selection.video)
+    setSelectedAudio(selection.audio)
+    setSelectedSubtitle(selection.subtitle)
   }, [session.mediaId, tracks.video, tracks.audio, tracks.subtitles])
 
   useEffect(() => {
@@ -205,9 +205,10 @@ export function VideoPlayerPage() {
     if (!canSeek) return
     // Read from the engine so rapid key repeats build on the latest seek target,
     // even before React has rendered the updated session position.
-    seek(engine.position() + seconds)
-    showHint(seconds > 0 ? 'forward10' : 'rewind10')
-  }, [canSeek, engine, seek, showHint])
+    const target = Math.min(duration, Math.max(0, engine.position() + seconds))
+    seek(target)
+    showHint(seconds > 0 ? 'forward10' : 'rewind10', formatTime(target))
+  }, [canSeek, duration, engine, seek, showHint])
 
   const toggleMutedWithHint = useCallback(() => {
     const nextMuted = !session.muted
@@ -259,10 +260,6 @@ export function VideoPlayerPage() {
   }, [openMenu])
 
   useEffect(() => {
-    if (!win.fullscreen) setTopHover(false)
-  }, [win.fullscreen])
-
-  useEffect(() => {
     const textEntryTarget = (target: EventTarget | null) => {
       const element = target instanceof Element ? target : null
       const input = element?.closest('input') as HTMLInputElement | null
@@ -270,16 +267,18 @@ export function VideoPlayerPage() {
       return Boolean(element?.closest('textarea, select, [contenteditable="true"]'))
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return
       if (textEntryTarget(event.target)) return
       if (event.altKey || event.ctrlKey || event.metaKey) return
       const state = keyboardStateRef.current
       const actions = keyboardActionsRef.current
       const key = event.key
+      if (key === 'Tab') controls.wake()
       const menu = event.target instanceof Element && event.target.closest('.cinematic-menu-scroll')
       if (menu && (key === 'ArrowUp' || key === 'ArrowDown')) return
       if (key === 'ArrowLeft' || key === 'ArrowRight') {
         event.preventDefault()
-        actions.jump(key === 'ArrowRight' ? 10 : -10)
+        actions.jump(key === 'ArrowRight' ? settings.seekStep : -settings.seekStep)
         return
       }
       if (key === 'ArrowUp' || key === 'ArrowDown' || key === '+' || key === '-' || key === '=') {
@@ -294,17 +293,17 @@ export function VideoPlayerPage() {
       }
       const focusedButton = (event.target as HTMLElement | null)?.closest('button')
       if (focusedButton && key === ' ') return
-      if (key === 'Enter' && focusedButton?.closest('[data-player-menu-trigger], .cinematic-menu')) return
-      if ((key === ' ' || key.toLowerCase() === 'k') && !event.repeat) {
+      if (key === 'Enter' && focusedButton?.matches(':focus-visible')) return
+      if ((key === ' ' || key.toLowerCase() === settings.shortcutPlay) && !event.repeat) {
         event.preventDefault()
         actions.togglePlayback()
-      } else if ((key === 'Enter' || key.toLowerCase() === 'f') && !event.repeat) {
+      } else if ((key === 'Enter' || key.toLowerCase() === settings.shortcutFullscreen) && !event.repeat) {
         event.preventDefault()
         void (async () => {
           await actions.setFullscreen(!state.fullscreen)
           state.fullscreen = !state.fullscreen
         })()
-      } else if (key.toLowerCase() === 'm' && !event.repeat) {
+      } else if (key.toLowerCase() === settings.shortcutMute && !event.repeat) {
         event.preventDefault()
         actions.toggleMute()
       } else if (key === 'Escape') {
@@ -316,7 +315,7 @@ export function VideoPlayerPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [controls.wake, settings])
 
   const buffering = session.phase !== 'error' && (session.buffering || session.phase === 'loading' || session.phase === 'buffering')
   const meta = useMemo(() => {
@@ -328,22 +327,13 @@ export function VideoPlayerPage() {
     <div
       ref={sceneRef}
       data-liquid-scene=""
-      className={`player-root cinematic-player ${showChrome ? 'show-chrome' : 'hide-chrome'} ${win.fullscreen ? 'is-fullscreen' : ''} ${topHover ? 'show-top-chrome' : 'hide-top-chrome'}`}
-      onTouchStart={() => setControlsHover(true)}
-      onMouseMove={(event) => {
-        if (win.fullscreen) {
-          const topRevealBoundary = Math.min(190, window.innerHeight * 0.25)
-          const overTop = event.clientY <= topRevealBoundary
-          setTopHover((current) => current === overTop ? current : overTop)
-        }
-        if (uiLocked) return
-        const target = event.target instanceof Element ? event.target : null
-        const overControls = Boolean(target?.closest('.cinematic-console, .cinematic-console-hover-zone'))
-        setControlsHover((current) => current === overControls ? current : overControls)
-      }}
-      onMouseLeave={() => {
-        setTopHover(false)
-        if (!uiLocked) setControlsHover(false)
+      className={`player-root cinematic-player ${showChrome ? 'show-chrome' : 'hide-chrome'} ${win.fullscreen ? 'is-fullscreen' : ''} ${showChrome ? 'show-top-chrome' : 'hide-top-chrome'}`}
+      onPointerMove={controls.onPointerMove}
+      onPointerDown={() => { setFocusWithin(false); controls.wake() }}
+      onPointerLeave={controls.onPointerLeave}
+      onFocusCapture={(event) => setFocusWithin(event.target.matches(':focus-visible'))}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusWithin(false)
       }}
     >
       <div
@@ -427,13 +417,12 @@ export function VideoPlayerPage() {
           label={t(preparingPlayback?.label ?? (networkMedia ? 'loadingNetworkMedia' : 'buffering'))}
           bytesPerSecond={session.networkSpeed ?? 0}
           showSpeed={!preparing && networkMedia}
-          iconUrl={appIconUrl}
         />
       )}
 
       {hint && (
         <div className={`vp-center-hint ${hint.value ? 'has-value' : ''}`}>
-          <Icon name={hint.icon} size={hint.icon === 'forward10' || hint.icon === 'rewind10' ? 50 : 34} />
+          <Icon name={hint.icon} seekSeconds={settings.seekStep} size={hint.icon === 'forward10' || hint.icon === 'rewind10' ? 50 : 34} />
           {hint.value && <span className="vp-center-hint-value">{hint.value}</span>}
         </div>
       )}
@@ -487,47 +476,30 @@ export function VideoPlayerPage() {
       )}
 
       <div
-        className="cinematic-console-hover-zone"
-        aria-hidden="true"
-        onMouseEnter={() => setControlsHover(true)}
-        onMouseMove={() => setControlsHover(true)}
-        onMouseLeave={() => { if (!uiLocked) setControlsHover(false) }}
-      />
-
-      <div
         ref={consoleRef}
         className="cinematic-console"
-        onMouseEnter={() => setControlsHover(true)}
-        onMouseLeave={() => { if (!uiLocked) setControlsHover(false) }}
-        onFocusCapture={(event) => {
-          const target = event.target instanceof HTMLElement ? event.target : null
-          // Mouse clicks focus buttons too, but should not pin the chrome open.
-          // Keep it locked only for keyboard-visible focus so tab navigation remains usable.
-          setFocusWithin(Boolean(target?.matches(':focus-visible')))
-        }}
-        onBlurCapture={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusWithin(false)
-        }}
       >
         <div className="cinematic-timeline">
           <span className="cinematic-time current">{mediaReady ? formatTime(position) : '—'}</span>
-          <input
-            className="cinematic-seek"
-            type="range"
-            disabled={!canSeek}
-            min={0}
-            max={Math.max(duration, 1)}
-            step={0.1}
-            value={Math.min(position, Math.max(duration, 1))}
-            aria-label={t('seek')}
-            data-tooltip={t('seek')}
-            style={{ '--vp-progress': `${progress}%` } as React.CSSProperties}
-            onPointerDown={() => { beginSeek(); setDragging(true) }}
-            onPointerUp={() => { commitSeek(); setDragging(false) }}
-            onPointerCancel={() => { commitSeek(); setDragging(false) }}
-            onBlur={() => { commitSeek(); setDragging(false) }}
-            onChange={(event) => seek(Number(event.currentTarget.value))}
-          />
+          <SeekPreview key={item?.id} mediaId={isBluray ? undefined : item?.id} duration={duration} chapters={chapters}>
+            <input
+              className="cinematic-seek"
+              type="range"
+              disabled={!canSeek}
+              min={0}
+              max={Math.max(duration, 1)}
+              step={0.1}
+              value={Math.min(position, Math.max(duration, 1))}
+              aria-label={t('seek')}
+              aria-valuetext={formatTime(position) + ' / ' + formatTime(duration)}
+              style={{ '--vp-progress': `${progress}%` } as React.CSSProperties}
+              onPointerDown={() => { beginSeek(); setDragging(true) }}
+              onPointerUp={() => { commitSeek(); setDragging(false) }}
+              onPointerCancel={() => { commitSeek(); setDragging(false) }}
+              onBlur={() => { commitSeek(); setDragging(false) }}
+              onChange={(event) => seek(Number(event.currentTarget.value))}
+            />
+          </SeekPreview>
           <span className="cinematic-time total">{mediaReady ? formatTime(duration) : '—'}</span>
         </div>
 
@@ -546,6 +518,8 @@ export function VideoPlayerPage() {
                 style={{ '--vp-volume': `${session.muted ? 0 : session.volume}%` } as React.CSSProperties}
                 onPointerDown={() => setDragging(true)}
                 onPointerUp={() => setDragging(false)}
+                onPointerCancel={() => setDragging(false)}
+                onBlur={() => setDragging(false)}
                 onChange={(event) => {
                   const nextVolume = Number(event.currentTarget.value)
                   setVolume(nextVolume)
@@ -556,15 +530,15 @@ export function VideoPlayerPage() {
           </div>
 
           <div className="cinematic-transport">
-            <button className="seek-ten" type="button" disabled={!canSeek} aria-label={t('rewind10')} data-tooltip={t('rewind10')} onClick={() => jump(-10)}>
-              <Icon name="rewind10" size={39} strokeWidth={1.45} />
+            <button className="seek-ten" type="button" disabled={!canSeek} aria-label={t('rewindSeconds', { seconds: settings.seekStep })} data-tooltip={t('rewindSeconds', { seconds: settings.seekStep })} onClick={() => jump(-settings.seekStep)}>
+              <Icon name="rewind10" seekSeconds={settings.seekStep} size={39} strokeWidth={1.45} />
             </button>
             <button className="cinematic-play liquid-surface playback-glass" type="button" disabled={!canTogglePlayback} aria-label={paused ? t('play') : t('pause')} data-tooltip={paused ? t('play') : t('pause')} onClick={togglePlayback}>
               <LiquidGlass />
               <Icon name={paused ? 'play' : 'pause'} size={29} strokeWidth={1.4} />
             </button>
-            <button className="seek-ten" type="button" disabled={!canSeek} aria-label={t('forward10')} data-tooltip={t('forward10')} onClick={() => jump(10)}>
-              <Icon name="forward10" size={39} strokeWidth={1.45} />
+            <button className="seek-ten" type="button" disabled={!canSeek} aria-label={t('forwardSeconds', { seconds: settings.seekStep })} data-tooltip={t('forwardSeconds', { seconds: settings.seekStep })} onClick={() => jump(settings.seekStep)}>
+              <Icon name="forward10" seekSeconds={settings.seekStep} size={39} strokeWidth={1.45} />
             </button>
           </div>
 
@@ -581,7 +555,6 @@ export function VideoPlayerPage() {
       </div>
 
       <HudHost />
-      <ToastHost playback />
 
       {trackMenu && (
         <TrackMenu

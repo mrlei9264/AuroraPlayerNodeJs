@@ -64,7 +64,7 @@ export function TransportButton({ icon, onClick, title, size, active }: { icon: 
 }
 
 export function VolumeControl() {
-  const { t, session, setVolume, toggleMute } = useRuntime()
+  const { t, session, setVolume, toggleMute } = useRuntime('t', 'session', 'setVolume', 'toggleMute')
   return (
     <div className="row gap-8">
       <button className="btn-icon" onClick={toggleMute} data-tooltip={t('mute')} aria-label={t('mute')}>
@@ -83,7 +83,7 @@ export function VolumeControl() {
 }
 
 export function PlaybackRateMenu({ onClose }: { onClose: () => void }) {
-  const { t } = useRuntime()
+  const { t } = useRuntime('t')
   const rates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
   return (
     <div className="ctx-menu">

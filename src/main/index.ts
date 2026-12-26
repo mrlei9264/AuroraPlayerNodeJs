@@ -1,5 +1,7 @@
+import crypto from 'node:crypto'
+import { registerMediaArtwork } from './media/artwork'
 import { mediaAvailable } from './library/availability'
-import { app, BrowserWindow, ipcMain, nativeImage } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage } from 'electron'
 import type { MpvMain } from 'electron-mpv-video/main'
 import fs from 'fs'
 import path from 'path'
@@ -11,7 +13,7 @@ import { openDatabase } from './library/db'
 import { LibraryRepository } from './library/repository'
 import { LibraryController } from './library/controller'
 import { ManagedFolderController } from './library/managedFolders'
-import { QueueController, PlaylistController } from './playback/queue'
+import { PlaylistController } from './playback/queue'
 import { PlaybackLaunchPlanner } from './playback/planner'
 import { blurayDevicePath } from './playback/bluray'
 import { prepareRemoteBluray } from './playback/remoteBluray'
@@ -30,7 +32,7 @@ import { DownloadManager } from './remote/downloads'
 import { MediaProbeService } from './media/probe'
 import { LyricsService } from './media/lyrics'
 import { PlaybackIpc, makePlannerDeps, setBackgroundsDir } from './ipc'
-import { makeAppIcon, setProfileIconDirectory } from './util'
+import { makeAppIcon } from './util'
 import { LocalMediaServer } from './media/localMediaServer'
 import { AudioSpectrumService } from './media/audioSpectrum'
 import { VideoPreviewService } from './media/videoPreviews'
@@ -56,7 +58,6 @@ let logger: Logger
 let repo: LibraryRepository
 let library: LibraryController
 let folders: ManagedFolderController
-let queueCtrl: QueueController
 let playlistsCtrl: PlaylistController
 let planner: PlaybackLaunchPlanner
 let remote: RemoteSourceManager
@@ -92,7 +93,7 @@ function createWindow(): void {
     show: false,
     frame: false,
     backgroundColor: colorTheme.windowBackground,
-    icon: nativeImage.createFromBuffer(makeAppIcon(256, settingsStore.get('appIcon'))),
+    icon: nativeImage.createFromBuffer(makeAppIcon(256)),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -181,7 +182,6 @@ async function bootstrap(): Promise<void> {
   app.setAppUserModelId('com.aurora.player')
 
   dataPaths = initializeAppDataPaths()
-  setProfileIconDirectory(path.join(dataPaths.root, 'icons'))
   settingsStore = new SettingsStore(dataPaths.settingsFile)
   logger = new Logger(dataPaths.logs)
   logger.install()
@@ -275,14 +275,11 @@ async function bootstrap(): Promise<void> {
       probe.forgetMedia(item.id)
       probe.removeTemporaryCover(item.coverPath)
     }
-    queueCtrl?.removeMediaIds(items.map((item) => item.id), false)
     playlistsCtrl?.mediaRemovedFromLibrary()
   }, () => undefined, (item) => {
     probe.forgetMedia(item.id)
   }, (item) => mediaAvailable(item, remote))
   library.init()
-  queueCtrl = new QueueController(repo, logger, broadcast)
-  queueCtrl.init()
   playlistsCtrl = new PlaylistController(repo, logger, broadcast)
   playlistsCtrl.init()
   folders = new ManagedFolderController(repo, logger, broadcast)
@@ -319,7 +316,7 @@ async function bootstrap(): Promise<void> {
   )
   lyrics.init()
 
-  tray = new TrayController(() => mainWindow, (title, msg) => logger.info('tray', `${title}: ${msg}`), () => settingsStore.get('appIcon'))
+  tray = new TrayController(() => mainWindow, (title, msg) => logger.info('tray', `${title}: ${msg}`))
   tray.init()
 
   updateChecker = new UpdateChecker(broadcast)
@@ -330,7 +327,6 @@ async function bootstrap(): Promise<void> {
       await applyNetworkProxy(settings)
       remote.reloadNetworkSettings()
     }
-    if (changedKeys.includes('appIcon')) tray.refreshIcon()
     if (changedKeys.includes('resumePlayback')) {
       if (!settings.resumePlayback) repo.clearPlaybackProgress()
       broadcast(E.libraryChanged, library.snapshot())
@@ -359,12 +355,28 @@ async function bootstrap(): Promise<void> {
   })
   setBackgroundsDir(dataPaths.backgrounds)
   playbackIpc.init()
+  registerMediaArtwork(repo, dataPaths.root)
+  ipcMain.handle(I.libraryPickCover, async (_, id: number) => {
+    if (!mainWindow || !Number.isSafeInteger(id) || !repo.findById(id)) return false
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'], filters: [{ name: 'Cover', extensions: ['jpg', 'jpeg', 'png', 'webp'] }]
+    })
+    if (picked.canceled || !picked.filePaths.length) return false
+    const image = nativeImage.createFromPath(picked.filePaths[0])
+    if (image.isEmpty()) throw new Error('Invalid cover')
+    const file = path.join(dataPaths.covers, id + '-' + crypto.randomUUID() + '.jpg')
+    const small = image.getSize().width > 1400 ? image.resize({ width: 1400 }) : image
+    await fs.promises.writeFile(file, small.toJPEG(90), { flag: 'wx' })
+    repo.updateFields(id, { coverPath: file })
+    library.publishItems([id])
+    return true
+  })
 
   downloads = new DownloadManager(remote, logger, broadcast, dataPaths.downloads, db, (file) => {
     const item = repo.findByUrl(file)
     if (!item || item.protocol !== 'local' || item.sourceAvailable) return
     repo.updateFields(item.id, { sourceAvailable: true })
-    broadcast(E.libraryChanged, library.snapshot())
+    library.publishItems([item.id])
   })
   downloads.init()
   registerConfigurationIpc({
@@ -373,7 +385,7 @@ async function bootstrap(): Promise<void> {
     flushPlayback: (window) => playbackIpc?.flushPlaybackBeforeClose(window) ?? Promise.resolve()
   })
   new VideoPreviewService(repo, remote, logger, path.join(dataPaths.temp, 'video-previews'),
-    (item) => downloads.completedFile(item.sourceId, item.remotePath), broadcast).init()
+    (item) => downloads.completedFile(item.sourceId, item.remotePath), broadcast, () => settingsStore.get('previewLimitMB')).init()
 
   registerWindowIpc()
 
@@ -411,7 +423,8 @@ async function bootstrap(): Promise<void> {
     quitCleanupPromise = (async () => {
       try {
         if (mainWindow) await playbackIpc?.flushPlaybackBeforeClose(mainWindow)
-        probe?.cancel()
+        probe?.dispose()
+        downloads?.shutdown()
         audioSpectrum?.dispose()
         mediaServer.dispose()
         settingsStore.flush()

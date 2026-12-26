@@ -1,5 +1,9 @@
 /* Structure tokens. Colors stay in theme.ts / theme-*.css. */
 :root {
+  --motion-press: 100ms;
+  --motion-ambient: 800ms;
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+
   /* control heights */
   --control-xs: 28px;
   --control-sm: 32px;
@@ -28,6 +32,12 @@
   --space-8: 32px;
   --space-10: 40px;
 
+  /* Shared media surfaces */
+  --media-radius: clamp(10px, 1vw, 16px);
+  --media-progress-height: 3px;
+  --control-tint: color-mix(in srgb, var(--fg0) 7%, transparent);
+  --control-hover: color-mix(in srgb, var(--fg0) 12%, transparent);
+
   /* page frame */
   --page-gutter: clamp(24px, 3vw, 48px);
   --page-top: 62px;
@@ -50,3 +60,22 @@
   --z-tooltip: 700;
   --z-titlebar: 90;
 }
+
+/* Scope artwork colour to its own scene, preserving the user's global theme. */
+@property --art-tint {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+.artwork-scene {
+  --art-tint: var(--accent);
+  --art-highlight: color-mix(in srgb, var(--art-tint) 50%, var(--fg0));
+  --art-progress: linear-gradient(105deg, var(--accent), var(--art-highlight));
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.reduce-motion) .artwork-scene { transition: --art-tint var(--motion-ambient) ease; }
+  html:not(.reduce-motion) :is(.prism-home-canvas > img, .prism-audio-cover) {
+    animation: cover-enter var(--m-slow) ease-out;
+  }
+}
+@keyframes cover-enter { from { opacity: 0; } }

@@ -47,7 +47,7 @@ export class LibraryController {
     ipcMain.handle(I.libraryAutoMatch, () => this.autoMatchMissing())
     ipcMain.handle(I.libraryUpdateMeta, (_e, id: number, fields: Partial<Pick<MediaItem, 'title' | 'artist' | 'album'>>) => {
       this.repo.updateFields(id, fields)
-      this.changed()
+      this.publishItems([id])
     })
   }
 
@@ -124,14 +124,14 @@ export class LibraryController {
   }
 
   addRemoteItems(entries: { sourceId: number; sourceName: string; protocol: string; path: string; name: string; size: number }[]): number {
-    let added = 0
+    const ids: number[] = []
     for (const entry of entries) {
       const kind = classifyFile(entry.name)
       if (!kind) continue
       const key = `remote:${entry.sourceId}:${entry.path}`
       const existing = this.repo.findByUrl(key)
       if (existing) continue
-      this.repo.insert({
+      const item = this.repo.insert({
         url: key,
         fileName: entry.name,
         isAudio: kind === 'audio',
@@ -143,10 +143,10 @@ export class LibraryController {
         sourceAvailable: true,
         fileSize: entry.size
       })
-      added++
+      ids.push(item.id)
     }
-    if (added > 0) this.changed()
-    return added
+    if (ids.length) this.publishItems(ids)
+    return ids.length
   }
 
   addFile(p: string, knownFileSize?: number): MediaItem | null {
@@ -228,12 +228,12 @@ export class LibraryController {
   }
 
   setFavorite(id: number, fav: boolean): void {
-    if (this.repo.setFavorites([id], fav) > 0) this.changed()
+    if (this.repo.setFavorites([id], fav) > 0) this.publishItems([id])
   }
 
   setFavorites(ids: number[], favorite: boolean): void {
     const uniqueIds = [...new Set(ids)]
-    if (uniqueIds.length && this.repo.setFavorites(uniqueIds, favorite) > 0) this.changed()
+    if (uniqueIds.length && this.repo.setFavorites(uniqueIds, favorite) > 0) this.publishItems(uniqueIds)
   }
 
   remove(ids: number[]): number {
@@ -245,7 +245,7 @@ export class LibraryController {
     while (this.undoStack.length > 5) this.undoStack.shift()
     this.scheduleUndoCleanup()
     this.afterRemove(items)
-    this.changed()
+    this.broadcast(E.libraryDelta, { removed: items.map(item => item.id) })
     return items.length
   }
 
@@ -376,7 +376,7 @@ export class LibraryController {
     let index = 0
     const updates: Array<{ id: number; url: string; available: boolean }> = []
     // Explicit refreshes may touch many files. Limit I/O concurrency, then commit
-    // all changed flags in one SQLite transaction and publish one snapshot.
+    // all changed flags in one SQLite transaction and publish the changed rows.
     await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
       while (index < items.length) {
         const item = items[index++]
@@ -384,7 +384,11 @@ export class LibraryController {
         if (item.sourceAvailable !== available) updates.push({ id: item.id, url: item.url, available })
       }
     }))
-    if (this.repo.updateAvailability(updates) > 0) this.changed()
+    if (this.repo.updateAvailability(updates) > 0) this.publishItems(updates.map(row=>row.id))
+  }
+
+  publishItems(ids: number[]): void {
+    this.broadcast(E.libraryDelta, { items: this.repo.findByIds(ids).filter(item => !item.isImage) })
   }
 
   private changed(): void {

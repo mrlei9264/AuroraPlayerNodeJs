@@ -1,3 +1,4 @@
+import { ConnectionPool, partialPath, pathKey, publishDownload, reservePath } from './downloadFiles'
 import fs from 'fs'
 import path from 'path'
 import { Readable } from 'stream'
@@ -29,9 +30,19 @@ export class DownloadManager {
   }
   private tasks: DownloadTask[] = []
   private running = new Set<number>()
+  private workers = new Map<number,Promise<void>>()
   private active = new Map<number, Set<ActivePart>>()
   private progressTicks = new Map<number, { at: number; bytes: number }>()
-  private throttleSlots = new Map<number, number>()
+  private throttleAt = 0
+  private connections = new ConnectionPool(8)
+  private dirty = new Map<number, DownloadTask>()
+  private pending = new Map<number, DownloadTask>()
+  private sendSnapshot = false
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null
+  private closing = false
+  private ownedParts = new Set<number>()
+  private legacyParts = new Map<number,string>()
+  private reserved = new Set<string>()
   private lastPersistAt = 0
   private options: DownloadOptions = { threadCount: 4, speedLimitMbps: 0 }
   private pendingOptions = Promise.resolve()
@@ -48,10 +59,20 @@ export class DownloadManager {
   init(): void {
     this.options = this.loadOptions()
     this.tasks = this.loadTasks()
+    for (const task of this.tasks) {
+      this.reserved.add(pathKey(task.localPath))
+      this.reserved.add(pathKey(partialPath(task)))
+    }
     this.persistTasks()
     ipcMain.handle(I.downloadsList, () => this.tasks)
     ipcMain.handle(I.downloadOptionsGet, () => this.getOptions())
     ipcMain.handle(I.downloadOptionsSet, (_e, input: Partial<DownloadOptions>) => this.setOptions(input))
+    ipcMain.handle(I.downloadEnqueue, async (_e, sourceId: number, remotePath: string, relativePath: string) => {
+      const previous = this.tasks.length
+      const result = this.start(sourceId, remotePath, relativePath)
+      const added = this.tasks.length > previous
+      return !(await result) ? 'failed' : added ? 'added' : 'duplicate'
+    })
     ipcMain.handle(I.downloadStart, async (_e, sourceId: number, remotePath: string, relativePath?: string) => this.start(sourceId, remotePath, relativePath))
     ipcMain.handle(I.downloadCancel, async (_e, id: number) => this.cancel(id))
     ipcMain.handle(I.downloadPause, async (_e, id: number) => this.pause(id))
@@ -74,7 +95,10 @@ export class DownloadManager {
   }
 
   flush(): void {
-    this.persistTasks()
+    if (!this.dirty.size) return
+    this.persistTasks(this.dirty.values())
+    this.dirty.clear()
+    this.lastPersistAt = Date.now()
   }
 
   queueRestoredDownloads(ids: number[]): void {
@@ -88,21 +112,26 @@ export class DownloadManager {
     })
     if (!tasks.length) return
     this.emit()
-    void this.runRestoredDownloads(tasks).catch((error) => this.logger.error('download', 'cannot process restored downloads', error as Error))
-  }
-
-  private async runRestoredDownloads(tasks: DownloadTask[]): Promise<void> {
-    for (const task of tasks) {
-      while (task.status === 'queued' && !this.running.has(task.id) && this.tasks.includes(task)) {
-        await this.runTask(task, false)
-      }
-    }
+    this.pump()
   }
 
   setOptions(input: Partial<DownloadOptions>): Promise<DownloadOptions> {
     const updated = this.pendingOptions.then(() => this.updateOptions(input))
     this.pendingOptions = updated.then(() => undefined, () => undefined)
     return updated
+  }
+
+  shutdown(): void {
+    this.closing = true
+    if (this.notifyTimer) clearTimeout(this.notifyTimer)
+    for (const task of this.tasks) {
+      if (task.status !== 'queued' && task.status !== 'running') continue
+      task.status = 'paused'
+      task.speedBps = 0
+      this.dirty.set(task.id,task)
+      void this.stopActive(task.id)
+    }
+    this.flush()
   }
 
   private async updateOptions(input: Partial<DownloadOptions>): Promise<DownloadOptions> {
@@ -117,7 +146,7 @@ export class DownloadManager {
       .run(options.threadCount, options.speedLimitMbps)
     this.options = options
     this.broadcast(E.downloadOptionsChanged, options)
-    this.throttleSlots.clear()
+    this.throttleAt = 0
 
     const restartIds: number[] = []
     for (const task of this.tasks) {
@@ -145,28 +174,56 @@ export class DownloadManager {
         task.bytesDone = sumSegmentBytes(task.segments)
       }
       task.status = 'queued'
-      void this.runTask(task)
+      this.pump()
     }
     if (restartIds.length > 0) this.emit()
     return this.options
   }
 
-  private emit(forcePersist = true): void {
-    const now = Date.now()
-    if (forcePersist || now - this.lastPersistAt >= 5000) {
-      this.lastPersistAt = now
-      this.persistTasks()
+  private emit(task?: DownloadTask, progress = false): void {
+    if (this.closing) return
+    if (task && this.tasks.includes(task)) {
+      this.dirty.set(task.id, task)
+      this.pending.set(task.id, task)
+    } else if (!task) {
+      for (const row of this.tasks) this.dirty.set(row.id, row)
+      this.sendSnapshot = true
     }
-    this.broadcast(E.downloadsChanged, this.tasks.map((task) => ({ ...task, segments: task.segments.map((segment) => ({ ...segment })) })))
+    if (!progress || Date.now() - this.lastPersistAt >= 5000) this.flush()
+    if (this.notifyTimer) return
+    this.notifyTimer = setTimeout(() => {
+      this.notifyTimer = null
+      if (this.sendSnapshot) this.broadcast(E.downloadsChanged, this.tasks)
+      else if (this.pending.size) this.broadcast(E.downloadsDelta, [...this.pending.values()])
+      this.pending.clear()
+      this.sendSnapshot = false
+    }, 80)
+  }
+
+  private pump(): void {
+    if (this.closing) return
+    for (let i = this.tasks.length - 1; i >= 0 && this.running.size < 3; i--) {
+      const task = this.tasks[i]
+      if (task.status !== 'queued' || this.running.has(task.id)) continue
+      const worker = this.runTask(task)
+      this.workers.set(task.id,worker)
+      void worker.finally(()=>{
+        if (this.workers.get(task.id) === worker) this.workers.delete(task.id)
+      })
+    }
   }
 
   private async waitForTaskStopped(id: number): Promise<void> {
-    const deadline = Date.now() + 2000
-    while (this.running.has(id) && Date.now() < deadline) await wait(20)
+    await this.workers.get(id)
   }
 
   private loadTasks(): DownloadTask[] {
     const rows = this.db.prepare('SELECT * FROM downloads ORDER BY created_at DESC, id DESC').all() as Record<string, unknown>[]
+    const owners = new Map<string,number>()
+    for (const row of rows) {
+      const key = pathKey(String(row.local_path))
+      owners.set(key,(owners.get(key) ?? 0)+1)
+    }
     return rows.map((row) => {
       const localPath = String(row.local_path ?? '')
       const status = String(row.status) as DownloadTask['status']
@@ -181,11 +238,22 @@ export class DownloadManager {
         restoredStatus = 'completed'
         error = null
       }
-      const segments = parseSegments(row.segments_json)
+      let segments = parseSegments(row.segments_json)
       const persistedBytes = Number(row.bytes_done ?? 0)
       const legacyPartPath = localPath + '.part'
-      const partBytes = fileSize(legacyPartPath)
-      const legacyBytes = segments.length === 0 && partBytes > 0 && partBytes < totalBytes ? partBytes : persistedBytes
+      const ownPath = partialPath({ localPath, id: Number(row.id) })
+      // Old downloads preallocated a single shared part. Only copy a uniquely
+      // attributable partial with persisted progress. Never rename a user's file.
+      if (restoredStatus !== 'completed' && persistedBytes > 0 && persistedBytes < totalBytes
+        && !fs.existsSync(ownPath) && fileSize(legacyPartPath) === totalBytes
+        && owners.get(pathKey(localPath)) === 1 && !owners.has(pathKey(legacyPartPath))) {
+        this.legacyParts.set(Number(row.id), legacyPartPath)
+      }
+      const partBytes = this.legacyParts.has(Number(row.id)) ? totalBytes : fileSize(ownPath)
+      if (restoredStatus !== 'completed' && partBytes !== totalBytes) segments = []
+      if (restoredStatus !== 'completed' && !this.legacyParts.has(Number(row.id))
+        && partBytes > 0 && partBytes === totalBytes && !owners.has(pathKey(ownPath))) this.ownedParts.add(Number(row.id))
+      const legacyBytes = restoredStatus === 'completed' || partBytes === totalBytes ? persistedBytes : 0
       return {
         id: Number(row.id), sourceId: Number(row.source_id), sourceName: String(row.source_name ?? ''),
         remotePath: String(row.remote_path ?? ''), fileName: String(row.file_name ?? ''), localPath,
@@ -196,7 +264,7 @@ export class DownloadManager {
     })
   }
 
-  private persistTasks(): void {
+  private persistTasks(rows: Iterable<DownloadTask> = this.tasks): void {
     const statement = this.db.prepare(`
       INSERT INTO downloads (id, source_id, source_name, remote_path, file_name, local_path, bytes_total, bytes_done, speed_bps, status, error, created_at, thread_count, speed_limit_mbps, segments_json)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -206,7 +274,7 @@ export class DownloadManager {
         bytes_done = excluded.bytes_done, speed_bps = excluded.speed_bps, status = excluded.status,
         error = excluded.error, created_at = excluded.created_at, thread_count = excluded.thread_count,
         speed_limit_mbps = excluded.speed_limit_mbps, segments_json = excluded.segments_json`)
-    for (const task of this.tasks) {
+    for (const task of rows) {
       statement.run(task.id, task.sourceId, task.sourceName, task.remotePath, task.fileName, task.localPath,
         task.bytesTotal, task.bytesDone, task.speedBps, task.status, task.error, task.createdAt,
         task.threadCount, task.speedLimitMbps, JSON.stringify(task.segments))
@@ -216,51 +284,70 @@ export class DownloadManager {
   async start(sourceId: number, remotePath: string, relativePath?: string): Promise<DownloadTask | null> {
     const source = this.manager.getSource(sourceId)
     if (!source) return null
-    const fileName = safeBaseName(remotePath)
-    const localPath = path.join(this.downloadDir, sanitizeRelativePath(relativePath || fileName))
+    const duplicate = this.tasks.find(row => row.sourceId === sourceId && row.remotePath === remotePath &&
+      (row.status === 'queued' || row.status === 'running' || row.status === 'paused' ||
+        (row.status === 'completed' && availableFile(row.localPath, row.bytesTotal))))
+    if (duplicate) return duplicate
+    const localPath = reservePath(path.join(this.downloadDir, sanitizeRelativePath(relativePath || safeBaseName(remotePath))), this.reserved)
+    const fileName = path.basename(localPath)
+    let id = nextId()
+    while (this.tasks.some(row => row.id === id) || fs.existsSync(partialPath({localPath, id})) || this.reserved.has(pathKey(partialPath({localPath,id})))) id++
+    this.reserved.add(pathKey(partialPath({localPath, id})))
     fs.mkdirSync(path.dirname(localPath), { recursive: true })
     const task: DownloadTask = {
-      id: nextId(), sourceId, sourceName: source.name, remotePath, fileName, localPath,
+      id, sourceId, sourceName: source.name, remotePath, fileName, localPath,
       bytesTotal: 0, bytesDone: 0, speedBps: 0, status: 'queued', error: null, createdAt: Date.now(),
       threadCount: this.options.threadCount, speedLimitMbps: this.options.speedLimitMbps, segments: []
     }
     this.tasks.unshift(task)
-    this.emit()
-    void this.runTask(task)
+    this.emit(task)
+    this.pump()
     return task
   }
 
-  private async runTask(task: DownloadTask, retryQueued = true): Promise<void> {
+  private async runTask(task: DownloadTask): Promise<void> {
     if (this.running.has(task.id)) return
     this.running.add(task.id)
     task.status = 'running'
     task.error = null
     task.speedBps = 0
     this.progressTicks.set(task.id, { at: Date.now(), bytes: task.bytesDone })
-    this.emit()
-    const tmpPath = task.localPath + '.part'
+    this.emit(task)
+    const tmpPath = partialPath(task)
     try {
-      if (fileSize(tmpPath) === 0) {
+      const legacy = this.legacyParts.get(task.id)
+      if (legacy) {
+        await fs.promises.copyFile(legacy, tmpPath, fs.constants.COPYFILE_EXCL)
+        this.ownedParts.add(task.id)
+        this.legacyParts.delete(task.id)
+        if (task.status !== 'running') return
+      }
+      if (fileSize(tmpPath) !== task.bytesTotal || !task.bytesTotal) {
         task.bytesDone = 0
         task.segments = []
       }
       fs.mkdirSync(path.dirname(task.localPath), { recursive: true })
       const stat = await this.manager.stat(task.sourceId, task.remotePath)
       if (task.status !== 'running') return
+      if (task.bytesTotal && task.bytesTotal !== stat?.size) { task.bytesDone = 0; task.segments = [] }
       task.bytesTotal = stat?.size ?? 0
       if (task.bytesTotal <= 0) throw new Error('Remote file size is unavailable')
       const desiredThreads = Math.min(task.threadCount, Math.max(1, Math.ceil(task.bytesTotal / MIN_SEGMENT_BYTES)))
       if (!segmentsCoverTotal(task.segments, task.bytesTotal)) task.segments = createSegments(task.bytesTotal, desiredThreads, task.bytesDone)
       else task.segments = rebalanceSegments(task.segments, task.bytesTotal, desiredThreads)
       task.bytesDone = sumSegmentBytes(task.segments)
-      await preparePartialFile(tmpPath, task.bytesTotal)
+      await preparePartialFile(tmpPath, task.bytesTotal, this.ownedParts.has(task.id))
+      this.ownedParts.add(task.id)
+      if (task.status !== 'running') return
       const pending = task.segments.filter((segment) => segment.done < segmentLength(segment))
       let pendingIndex = 0
       const worker = async () => {
         while (task.status === 'running') {
           const segment = pending[pendingIndex++]
           if (!segment) return
-          await this.downloadSegment(task, segment, tmpPath)
+          await this.connections.use(async () => {
+            if (task.status === 'running') await this.downloadSegment(task, segment, tmpPath)
+          })
         }
       }
       const workerCount = Math.min(desiredThreads, pending.length)
@@ -269,8 +356,9 @@ export class DownloadManager {
       if (failed) throw failed.reason
       if (this.taskWasStopped(task)) return
       if (!task.segments.every((segment) => segment.done >= segmentLength(segment))) throw new Error('Download ended before all segments completed')
-      if (fs.existsSync(task.localPath)) await fs.promises.rm(task.localPath, { force: true })
-      await fs.promises.rename(tmpPath, task.localPath)
+      task.localPath = await publishDownload(tmpPath, task.localPath, this.reserved)
+      this.ownedParts.delete(task.id)
+      task.fileName = path.basename(task.localPath)
       task.status = 'completed'
       task.speedBps = 0
       task.bytesDone = task.bytesTotal
@@ -291,10 +379,9 @@ export class DownloadManager {
       task.bytesDone = sumSegmentBytes(task.segments)
       this.active.delete(task.id)
       this.progressTicks.delete(task.id)
-      this.throttleSlots.delete(task.id)
       this.running.delete(task.id)
-      this.emit()
-      if (retryQueued && task.status === 'queued' && this.tasks.includes(task)) void this.runTask(task)
+      this.emit(task)
+      this.pump()
     }
   }
 
@@ -349,16 +436,17 @@ export class DownloadManager {
     }
   }
 
-  /** Reserve bandwidth on one task-wide timeline so all segments share one real limit. */
+  /** Reserve bandwidth on one global timeline so all segments share one real limit. */
   private async throttle(task: DownloadTask, bytes: number): Promise<void> {
     if (task.speedLimitMbps <= 0 || bytes <= 0) return
+    const limit = task.speedLimitMbps
     const bytesPerSecond = task.speedLimitMbps * 1024 * 1024
     const now = Date.now()
-    const slotStart = Math.max(now, this.throttleSlots.get(task.id) ?? now)
+    const slotStart = Math.max(now, this.throttleAt)
     const slotEnd = slotStart + (bytes / bytesPerSecond) * 1000
-    this.throttleSlots.set(task.id, slotEnd)
+    this.throttleAt = slotEnd
     let remaining = slotEnd - now
-    while (remaining > 1 && task.status === 'running') {
+    while (remaining > 1 && task.status === 'running' && task.speedLimitMbps === limit) {
       await wait(Math.min(remaining, 200))
       remaining = slotEnd - Date.now()
     }
@@ -371,7 +459,7 @@ export class DownloadManager {
     if (force || now - tick.at >= 600) {
       task.speedBps = Math.max(0, Math.round((task.bytesDone - tick.bytes) * 1000 / Math.max(1, now - tick.at)))
       this.progressTicks.set(task.id, { at: now, bytes: task.bytesDone })
-      this.emit(false)
+      this.emit(task, true)
     }
   }
 
@@ -386,34 +474,46 @@ export class DownloadManager {
   }
 
   private taskWasStopped(task: DownloadTask): boolean {
-    return task.status === 'paused' || task.status === 'cancelled'
+    return task.status !== 'running'
   }
 
   async pause(id: number): Promise<void> {
     const task = this.tasks.find((item) => item.id === id)
     if (!task || (task.status !== 'running' && task.status !== 'queued')) return
-    task.status = 'paused'; task.speedBps = 0; this.emit(); await this.stopActive(id)
+    task.status = 'paused'; task.speedBps = 0; this.emit(task); await this.stopActive(id)
   }
 
   resume(id: number): void {
     const task = this.tasks.find((item) => item.id === id)
     if (!task || task.status !== 'paused') return
     if (task.error === DOWNLOAD_FILE_NOT_IN_BACKUP && this.reuseLocalFile(task)) return
-    task.status = 'queued'; this.emit(); void this.runTask(task)
+    task.status = 'queued'; this.emit(task); this.pump()
   }
 
   async remove(id: number, deleteLocalFile: boolean): Promise<void> {
     const index = this.tasks.findIndex((item) => item.id === id)
     if (index < 0) return
     const task = this.tasks[index]
+    const owned = task.status === 'completed' && availableFile(task.localPath, task.bytesTotal)
     task.status = 'cancelled'; task.speedBps = 0
     await this.stopActive(id)
-    this.tasks.splice(index, 1)
+    await this.waitForTaskStopped(id)
+    if (!this.tasks.includes(task) || this.running.has(id)) return
+    this.tasks.splice(this.tasks.indexOf(task), 1)
+    this.legacyParts.delete(id)
+    this.dirty.delete(id)
+    this.pending.delete(id)
     this.db.prepare('DELETE FROM downloads WHERE id = ?').run(id)
-    if (deleteLocalFile) {
-      for (const target of [task.localPath, task.localPath + '.part']) {
+    {
+      const targets = deleteLocalFile && this.ownedParts.has(id) ? [partialPath(task)] : []
+      this.ownedParts.delete(id)
+      if (deleteLocalFile && owned && !this.tasks.some(row => pathKey(row.localPath) === pathKey(task.localPath))) targets.push(task.localPath)
+      for (const target of targets) {
         try { await fs.promises.rm(target, { force: true }) } catch (error) { this.logger.warn('download', `cannot delete ${target}`, error as Error) }
       }
+    }
+    for (const file of [task.localPath, partialPath(task)]) {
+      if (!this.tasks.some(row=>pathKey(row.localPath)===pathKey(file))) this.reserved.delete(pathKey(file))
     }
     this.emit()
   }
@@ -421,14 +521,14 @@ export class DownloadManager {
   async cancel(id: number): Promise<void> {
     const task = this.tasks.find((item) => item.id === id)
     if (!task) return
-    task.status = 'cancelled'; task.speedBps = 0; this.emit(); await this.stopActive(id)
+    task.status = 'cancelled'; task.speedBps = 0; this.emit(task); await this.stopActive(id)
   }
 
   retry(id: number): void {
     const task = this.tasks.find((item) => item.id === id)
     if (!task || (task.status !== 'cancelled' && task.status !== 'error')) return
     if (task.error === MISSING_DOWNLOAD && this.reuseLocalFile(task)) return
-    task.status = 'queued'; task.error = null; this.emit(); void this.runTask(task)
+    task.status = 'queued'; task.error = null; this.emit(task); this.pump()
   }
 
   private reuseLocalFile(task: DownloadTask): boolean {
@@ -527,9 +627,9 @@ function rebalanceSegments(segments: DownloadSegment[], total: number, threads: 
 }
 function segmentLength(segment: DownloadSegment): number { return segment.end - segment.start + 1 }
 function sumSegmentBytes(segments: DownloadSegment[]): number { return segments.reduce((sum, segment) => sum + Math.min(segment.done, segmentLength(segment)), 0) }
-async function preparePartialFile(filePath: string, size: number): Promise<void> {
+async function preparePartialFile(filePath: string, size: number, resume: boolean): Promise<void> {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const handle = await fs.promises.open(filePath, fs.existsSync(filePath) ? 'r+' : 'w+')
+  const handle = await fs.promises.open(filePath, resume && fs.existsSync(filePath) ? 'r+' : 'wx+')
   try { await handle.truncate(size) } finally { await handle.close() }
 }
 function wait(ms: number): Promise<void> { return new Promise((resolve) => setTimeout(resolve, ms)) }
