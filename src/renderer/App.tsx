@@ -35,12 +35,22 @@ function MainView({ nav, playerKind, preparation }: {
   const { playerScreenShown } = useRuntime('playerScreenShown')
   useEffect(() => {
     if (nav.section !== 'player' || !preparation) return
+    // Minimized windows can suspend animation frames during a queue change.
+    if (document.hidden) {
+      playerScreenShown(preparation)
+      return
+    }
+    const onHidden = () => {
+      if (document.hidden) playerScreenShown(preparation)
+    }
+    document.addEventListener('visibilitychange', onHidden)
     // Suspense must have resolved and the loading screen must have had a paint opportunity.
     let afterPaint = 0
     const beforePaint = requestAnimationFrame(() => {
       afterPaint = requestAnimationFrame(() => playerScreenShown(preparation))
     })
     return () => {
+      document.removeEventListener('visibilitychange', onHidden)
       cancelAnimationFrame(beforePaint)
       cancelAnimationFrame(afterPaint)
     }

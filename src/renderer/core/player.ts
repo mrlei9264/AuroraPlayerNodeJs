@@ -72,6 +72,7 @@ export class PlayerEngine {
   private loadTimeout = 0
   private knownDuration = 0
   private pendingResume = 0
+  private pauseAfterOpen = false
   private loadedMpvSource = ''
   private mpvLoadTask: { epoch: number; playerId: string } | null = null
   private mpvDestroyTask: Promise<void> | null = null
@@ -266,6 +267,7 @@ export class PlayerEngine {
     this.speed = normalizeSpeed(speed)
     this.knownDuration = usesDiscTracks(plan) ? 0 : Math.max(0, finiteOrZero(plan.item?.duration))
     this.pendingResume = finiteOrZero(plan.resumePosition)
+    this.pauseAfterOpen = false
     this.loadedMpvSource = ''
     this.needsMpvOpen = false
     this.seekTarget = null
@@ -392,19 +394,23 @@ export class PlayerEngine {
    * WMA, APE, DTS and DSD). Preserve the audio UI and retry through libmpv
    * instead of presenting an unsupported-format error for a playable file.
    */
-private fallbackToMpvAudio(): void {
+  private fallbackToMpvAudio(): void {
     if (this.mpvAudio || this.session.kind !== 'audio' || !this.plan || this.disposed || this.session.phase === 'error') return
     const resumePosition = Math.max(this.pendingResume, finiteOrZero(this.video?.currentTime), this.session.position)
+    this.mpvAudio = true
+    this.reopenWithMpv(resumePosition, false)
+  }
+
+  private reopenWithMpv(resumePosition: number, paused: boolean): void {
     this.loadEpoch += 1
-    this.trackEpoch += 1
     this.seekRequestEpoch += 1
     this.playbackRequestEpoch += 1
     this.clearLoadTimeout()
     this.stopBackends('replace')
-    if (this.video && this.video.parentElement === this.hiddenHost) {
-      this.hiddenHost.removeChild(this.video)
-    }
-    this.mpvAudio = true
+    this.pauseAfterOpen = paused
+    this.desiredPaused = null
+    this.playbackConfirmUntil = 0
+    this.ended = false
     this.pendingResume = resumePosition
     this.loadedMpvSource = ''
     this.seekTarget = null
@@ -544,6 +550,15 @@ private fallbackToMpvAudio(): void {
     if (event.currentTarget !== this.mpvElement || !this.usesMpv) return
     const detail = event.detail
     if (detail.playerId !== this.mpvElement?.playerId) return
+    if (detail.type === 'render-error' && this.mpvElement?.mode === 'shared-texture') {
+      // The element disables shared textures for the rest of this document.
+      // Reopen on a fresh software surface, preserving the current file and tracks.
+      console.warn('[PlayerEngine] Switching to software frames', detail.data)
+      const paused = this.seekingGesture ? !this.seekWasPlaying : this.session.loaded ? this.session.paused : this.pauseAfterOpen
+      const position = this.seekTarget ?? (this.pendingResume || this.session.position)
+      this.reopenWithMpv(position, paused)
+      return
+    }
     if (detail.error) { this.failPlayback(detail.error); return }
     // Do not clear mpvLoadTask on start-file/end-file: finishMpvLoad may be
     // mid-apply (tracks/resume seek/play) and isCurrent() would abort without
@@ -622,6 +637,7 @@ private fallbackToMpvAudio(): void {
         try {
           await player.seek(resumePosition)
         } catch (seekError) {
+          if (!isCurrent()) return
           console.warn('[PlayerEngine] resume seek failed, starting at 0', seekError)
           this.seekTarget = null
           this.session.position = 0
@@ -633,7 +649,7 @@ private fallbackToMpvAudio(): void {
         this.seekAcceptAfter = performance.now() + 120
         this.seekConfirmUntil = performance.now() + 3000
       }
-      await this.requestVideoPaused(false)
+      await this.requestVideoPaused(this.pauseAfterOpen)
       if (!isCurrent()) return
       this.markLoaded()
     } catch (error) {
@@ -1108,7 +1124,7 @@ private ensureAudioGraph(): void {
     this.updateVideoClockStall(now)
     if (!this.session.paused && now - this.lastSyncAt >= SESSION_SYNC_INTERVAL) {
       this.lastSyncAt = now
-      this.syncToMain()
+      this.persistPlaybackProgress()
     }
   }
 
@@ -1308,19 +1324,11 @@ private updateVideoClockStall(now: number): void {
     this.ev.onSession?.({ ...this.session, volume: this.volume, muted: this.muted, speed: this.speed })
   }
 
-  private syncToMain(): void {
-    if (this.session.seeking || this.seekingGesture) return
-    try {
-      window.aurora.persistSession({ ...this.session, volume: this.volume, muted: this.muted, speed: this.speed })
-    } catch (error) {
-      console.warn('[PlayerEngine] Failed to sync playback progress', error)
-    }
-  }
-
   persistPlaybackProgress(): SessionState | null {
-    if (this.session.idle || this.session.mediaId == null || this.session.seeking || this.seekingGesture) return null
+    if (!this.session.loaded || this.session.idle || this.session.mediaId == null ||
+        this.session.seeking || this.seekingGesture || this.video?.seeking || this.seekTarget !== null) return null
     if (this.session.kind === 'audio' && this.video) this.updateAudioPosition(this.video)
-    else if (this.session.loaded && this.mpvElement) this.updateMpvPosition(this.mpvElement.currentTime)
+    else if (!this.ended && this.mpvElement) this.updateMpvPosition(this.mpvElement.currentTime)
     const snapshot = { ...this.session, volume: this.volume, muted: this.muted, speed: this.speed }
     try {
       window.aurora.persistSession(snapshot)

@@ -1,8 +1,16 @@
 diff --git a/node_modules/electron-mpv-video/dist/main/mpv-service.js b/node_modules/electron-mpv-video/dist/main/mpv-service.js
-index 7b27f7f..83567c5 100644
+index 7b27f7f..3ce309c 100644
 --- a/node_modules/electron-mpv-video/dist/main/mpv-service.js
 +++ b/node_modules/electron-mpv-video/dist/main/mpv-service.js
-@@ -12,6 +12,7 @@ const IPC_CHANNELS = [
+@@ -4,6 +4,7 @@ import path from 'node:path';
+ import { createRequire } from 'node:module';
+ const CHANNEL_PREFIX = 'electron-mpv-video:v1';
+ const channel = (name) => `${CHANNEL_PREFIX}:${name}`;
++const TEXTURE_TIMEOUT_MS = 5000;
+ const IPC_CHANNELS = [
+     'player:create',
+     'player:open',
+@@ -12,6 +13,7 @@ const IPC_CHANNELS = [
      'player:stop',
      'player:seek',
      'player:set-volume',
@@ -10,7 +18,16 @@ index 7b27f7f..83567c5 100644
      'player:set-render-size',
      'player:set-render-pipeline',
      'player:destroy',
-@@ -59,6 +60,16 @@ function normalizeSource(value) {
+@@ -19,7 +21,7 @@ const IPC_CHANNELS = [
+ const require = createRequire(import.meta.url);
+ let activeService = null;
+ function supportsSharedTexturePipeline() {
+-    return (process.platform === 'darwin' || process.platform === 'win32') && Boolean(electron.sharedTexture);
++    return (process.platform === 'darwin' || process.platform === 'win32') && Boolean(electron.sharedTexture?.subtle);
+ }
+ function defaultAddonPath() {
+     const packageRoot = path.dirname(require.resolve('electron-mpv-video/package.json'));
+@@ -59,6 +61,16 @@ function normalizeSource(value) {
      }
      return value;
  }
@@ -27,7 +44,38 @@ index 7b27f7f..83567c5 100644
  class PlayerSession {
      window;
      ownerWebContentsId;
-@@ -98,6 +109,12 @@ class PlayerSession {
+@@ -68,7 +80,9 @@ class PlayerSession {
+     player;
+     renderSize;
+     pipeline;
+-    sharedTextureFrameInFlight = false;
++    finishTransfer = null;
++    transferStalled = Promise.withResolvers();
++    destroyPromise = null;
+     framePumpRunning = false;
+     framePumpPending = false;
+     framePumpPromise = null;
+@@ -91,6 +105,19 @@ class PlayerSession {
+         }
+         this.renderSize = options.renderSize;
+         this.player = new this.nativeModule.MpvPlayer({ mode: this.pipeline });
++        // A new document cannot acknowledge a frame sent to its predecessor.
++        const contents = window.webContents;
++        const documentGone = () => {
++            this.finishTransfer?.();
++            void this.destroy();
++        };
++        const events = ['did-navigate', 'render-process-gone', 'destroyed'];
++        for (const event of events)
++            contents.once(event, documentGone);
++        this.removeDocumentListeners = () => {
++            for (const event of events)
++                contents.off(event, documentGone);
++        };
+         this.startCallbacks();
+     }
+     belongsTo(sender) {
+@@ -98,6 +125,12 @@ class PlayerSession {
      }
      open(source) {
          this.assertAlive();
@@ -40,7 +88,7 @@ index 7b27f7f..83567c5 100644
          this.player.open(source);
          this.source = source;
          this.currentTime = 0;
-@@ -131,8 +148,16 @@ class PlayerSession {
+@@ -131,8 +164,16 @@ class PlayerSession {
      setVolume(value) {
          this.assertAlive();
          const nextVolume = Math.max(0, Math.min(100, finiteNumber(value, 'volume')));
@@ -58,36 +106,179 @@ index 7b27f7f..83567c5 100644
      }
      setRenderSize(size) {
          this.assertAlive();
-@@ -259,6 +284,13 @@ class PlayerSession {
-                 return;
-             this.sharedTextureFrameInFlight = true;
-             let imported;
-+            let importedReleased = false;
-+            const releaseImported = () => {
-+                if (!imported || importedReleased)
-+                    return;
-+                importedReleased = true;
-+                imported.release();
-+            };
+@@ -150,6 +191,7 @@ class PlayerSession {
+         const previousPipeline = this.pipeline;
+         this.stopCallbacks();
+         await this.waitForFramePump();
++        this.assertAlive();
+         let replacement = null;
+         let restoredEvents = [];
+         try {
+@@ -158,6 +200,7 @@ class PlayerSession {
+             if (this.source && !this.stopped) {
+                 replacement.open(this.source);
+                 restoredEvents = await this.waitForFileLoaded(replacement);
++                this.assertAlive();
+                 if (this.currentTime > 0)
+                     replacement.seek(this.currentTime);
+                 if (this.paused)
+@@ -179,24 +222,34 @@ class PlayerSession {
+             replacement?.destroy();
+             this.player = previousPlayer;
+             this.pipeline = previousPipeline;
+-            this.startCallbacks();
++            if (!this.destroyed)
++                this.startCallbacks();
+             throw error;
+         }
+         previousPlayer.destroy();
+     }
+-    async destroy() {
+-        if (this.destroyed)
+-            return;
++    destroy() {
++        if (this.destroyPromise)
++            return this.destroyPromise;
+         this.destroyed = true;
+-        this.onDestroyed(this.id);
+         this.stopCallbacks();
+-        await this.waitForFramePump();
+-        this.player.destroy();
++        // Keep the session registered so window teardown joins a pending destroy.
++        this.destroyPromise = this.waitForFramePump().then(() => this.player.destroy()).finally(() => {
++            this.removeDocumentListeners();
++            this.onDestroyed(this.id);
++        });
++        return this.destroyPromise;
++    }
++    async detachRenderer() {
++        // A stalled GPU must not block the next player. Keep this session and
++        // its native surface alive until the real release or document teardown.
++        return Promise.race([this.destroy(), this.transferStalled.promise]);
+     }
+     async waitForFileLoaded(player) {
+         const events = [];
+         const deadline = Date.now() + 30_000;
+         while (Date.now() < deadline) {
++            this.assertAlive();
+             const batch = player.pollEvents();
+             events.push(...batch);
+             const failure = batch.find((event) => event.error);
+@@ -252,35 +305,48 @@ class PlayerSession {
+         if (this.destroyed || this.window.isDestroyed())
+             return;
+         if (this.pipeline === 'shared-texture') {
+-            if (!electron.sharedTexture) {
+-                throw new Error('Electron sharedTexture API is not available in this runtime');
+-            }
+-            if (this.sharedTextureFrameInFlight)
+-                return;
+-            this.sharedTextureFrameInFlight = true;
+-            let imported;
++            // Electron 40's sendSharedTexture may time out before the renderer
++            // acquires its reference. Use the paired subtle APIs and keep the
++            // native surface pinned until the receiving GPU has released it.
++            const frame = this.window.webContents.mainFrame;
++            const ipc = frame.ipc;
++            const id = randomUUID();
++            const reply = channel('player:texture-released:' + id);
++            const received = (_event, result) => this.finishTransfer?.(result);
++            const textureInfo = this.player.renderSharedTexture(this.renderSize.width, this.renderSize.height);
++            const texture = electron.sharedTexture.subtle.importSharedTexture({ ...textureInfo, id });
++            const timer = setTimeout(() => {
++                if (!this.destroyed)
++                    this.sendError('render-error', new Error('Shared texture release timed out'));
++                // Retire the player without reusing or releasing a busy texture.
++                // The frame pump still owns the only call to texture.release().
++                void this.destroy().catch(error => console.error('Failed to retire mpv player', error));
++                try { this.player.stop(); }
++                catch (error) { console.warn('Could not stop stalled mpv player', error); }
++                this.transferStalled.resolve('texture-stalled');
++            }, TEXTURE_TIMEOUT_MS);
              try {
-                 const textureInfo = this.player.renderSharedTexture(this.renderSize.width, this.renderSize.height);
-                 const referencesReleased = new Promise((resolve) => {
-@@ -274,12 +306,12 @@ class PlayerSession {
-                     frame: this.window.webContents.mainFrame,
-                     importedSharedTexture: imported,
-                 }, this.id);
+-                const textureInfo = this.player.renderSharedTexture(this.renderSize.width, this.renderSize.height);
+-                const referencesReleased = new Promise((resolve) => {
+-                    imported = electron.sharedTexture.importSharedTexture({
+-                        textureInfo,
+-                        allReferencesReleased: () => {
+-                            this.sharedTextureFrameInFlight = false;
+-                            resolve();
+-                        },
+-                    });
++                // queueFrame serializes transfers. A unique, frame-scoped reply
++                // cannot complete a later transfer after a reload or source swap.
++                const result = await new Promise((resolve) => {
++                    this.finishTransfer = resolve;
++                    ipc.once(reply, received);
++                    frame.send(channel('player:texture'), this.id, id, texture.startTransferSharedTexture());
+                 });
+-                await electron.sharedTexture.sendSharedTexture({
+-                    frame: this.window.webContents.mainFrame,
+-                    importedSharedTexture: imported,
+-                }, this.id);
 -                imported.release();
-+                releaseImported();
-                 await referencesReleased;
+-                await referencesReleased;
++                if (result?.token)
++                    texture.setReleaseSyncToken(result.token);
++                if (result?.error)
++                    throw new Error(result.error);
              }
-             catch (error) {
-                 this.sharedTextureFrameInFlight = false;
+-            catch (error) {
+-                this.sharedTextureFrameInFlight = false;
 -                imported?.release();
-+                releaseImported();
-                 throw error;
+-                throw error;
++            finally {
++                ipc.off(reply, received);
++                this.finishTransfer = null;
++                try {
++                    await new Promise(resolve => texture.release(resolve));
++                }
++                finally {
++                    clearTimeout(timer);
++                }
              }
          }
-@@ -463,6 +495,10 @@ class MpvMainService {
+         else {
+@@ -307,8 +373,8 @@ class PlayerSession {
+                         await this.renderOneFrame();
+                     }
+                     catch (error) {
+-                        this.sharedTextureFrameInFlight = false;
+-                        this.sendError('render-error', error);
++                        if (!this.destroyed)
++                            this.sendError('render-error', error);
+                     }
+                 }
+             }
+@@ -383,7 +449,7 @@ class MpvMainService {
+             return;
+         const onClosed = () => {
+             this.windows.delete(id);
+-            void this.destroyWindowSessions(window);
++            void this.destroyWindowSessions(id);
+         };
+         this.windows.set(id, { window, onClosed });
+         window.once('closed', onClosed);
+@@ -394,7 +460,7 @@ class MpvMainService {
+             attached.window.off('closed', attached.onClosed);
+             this.windows.delete(window.webContents.id);
+         }
+-        await this.destroyWindowSessions(window);
++        await this.destroyWindowSessions(window.webContents.id);
+     }
+     async dispose() {
+         if (this.disposed)
+@@ -439,8 +505,7 @@ class MpvMainService {
+         }
+         return session;
+     }
+-    async destroyWindowSessions(window) {
+-        const ownerWebContentsId = window.webContents.id;
++    async destroyWindowSessions(ownerWebContentsId) {
+         const owned = Array.from(this.sessions.values()).filter((session) => session.belongsTo(ownerWebContentsId));
+         await Promise.all(owned.map((session) => session.destroy()));
+     }
+@@ -463,9 +528,17 @@ class MpvMainService {
          electron.ipcMain.handle(channel('player:stop'), async (event, id) => this.getOwnedSession(event, id).stop());
          electron.ipcMain.handle(channel('player:seek'), async (event, id, seconds) => this.getOwnedSession(event, id).seek(finiteNumber(seconds, 'seconds')));
          electron.ipcMain.handle(channel('player:set-volume'), async (event, id, value) => this.getOwnedSession(event, id).setVolume(finiteNumber(value, 'volume')));
@@ -97,8 +288,16 @@ index 7b27f7f..83567c5 100644
 +        });
          electron.ipcMain.handle(channel('player:set-render-size'), async (event, id, size) => this.getOwnedSession(event, id).setRenderSize(normalizeRenderSize(size)));
          electron.ipcMain.handle(channel('player:set-render-pipeline'), async (event, id, pipeline) => this.getOwnedSession(event, id).setRenderPipeline(normalizePipeline(pipeline)));
-         electron.ipcMain.handle(channel('player:destroy'), async (event, id) => this.getOwnedSession(event, id).destroy());
-@@ -475,4 +511,4 @@ export function createMpvMain(options = {}) {
+-        electron.ipcMain.handle(channel('player:destroy'), async (event, id) => this.getOwnedSession(event, id).destroy());
++        electron.ipcMain.handle(channel('player:destroy'), async (event, id) => {
++            // A late release can finish an automatic retirement before this IPC.
++            if (this.sessions.has(id))
++                return this.getOwnedSession(event, id).detachRenderer();
++        });
+     }
+ }
+ export function createMpvMain(options = {}) {
+@@ -475,4 +548,4 @@ export function createMpvMain(options = {}) {
      activeService = new MpvMainService(options);
      return activeService;
  }
@@ -106,10 +305,71 @@ index 7b27f7f..83567c5 100644
 \ No newline at end of file
 +//# sourceMappingURL=mpv-service.js.map
 diff --git a/node_modules/electron-mpv-video/dist/preload/index.cjs b/node_modules/electron-mpv-video/dist/preload/index.cjs
-index d1d823b..6051885 100644
+index d1d823b..a73f894 100644
 --- a/node_modules/electron-mpv-video/dist/preload/index.cjs
 +++ b/node_modules/electron-mpv-video/dist/preload/index.cjs
-@@ -84,6 +84,7 @@ function createPlayerSession(id) {
+@@ -38,7 +38,7 @@ const electron = __importStar(require("electron"));
+ const CHANNEL_PREFIX = 'electron-mpv-video:v1';
+ const channel = (name) => `${CHANNEL_PREFIX}:${name}`;
+ const sharedTextureCallbacks = new Map();
+-const supportsSharedTexture = (process.platform === 'darwin' || process.platform === 'win32') && Boolean(electron.sharedTexture);
++const supportsSharedTexture = (process.platform === 'darwin' || process.platform === 'win32') && Boolean(electron.sharedTexture?.subtle);
+ let sharedTextureReceiverRegistered = false;
+ let apiExposed = false;
+ function pipelineForRenderMode(mode) {
+@@ -47,23 +47,41 @@ function pipelineForRenderMode(mode) {
+     return mode === 'shared-texture' ? 'shared-texture' : 'software';
+ }
+ function registerSharedTextureReceiver() {
+-    if (sharedTextureReceiverRegistered || !electron.sharedTexture)
++    if (sharedTextureReceiverRegistered || !supportsSharedTexture)
+         return;
+-    electron.sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }, playerId) => {
+-        const frame = importedSharedTexture.getVideoFrame();
++    electron.ipcRenderer.on(channel('player:texture'), async (_event, playerId, id, transfer) => {
++        const reply = channel('player:texture-released:' + id);
++        const result = {};
++        const acknowledge = () => electron.ipcRenderer.send(reply, result);
++        let texture;
++        let frame;
+         try {
+-            if (!playerId)
+-                return;
+             const callbacks = sharedTextureCallbacks.get(playerId);
+-            if (!callbacks)
++            // A frame can arrive before registration or after disconnect.
++            // Acknowledge it without acquiring a renderer reference.
++            if (!callbacks?.size)
+                 return;
+-            for (const callback of callbacks) {
++            texture = electron.sharedTexture.subtle.finishTransferSharedTexture({ ...transfer, id });
++            result.token = texture.getFrameCreationSyncToken();
++            frame = texture.getVideoFrame();
++            for (const callback of callbacks)
+                 await callback(frame);
+-            }
++        }
++        catch (error) {
++            result.error = error instanceof Error ? error.message : String(error);
+         }
+         finally {
+-            frame.close();
+-            importedSharedTexture.release();
++            // VideoFrame.close() queues GPU cleanup. Only the native release
++            // callback confirms the surface can be reused by the next frame.
++            try {
++                frame?.close();
++            }
++            finally {
++                if (texture)
++                    texture.release(acknowledge);
++                else
++                    acknowledge();
++            }
+         }
+     });
+     sharedTextureReceiverRegistered = true;
+@@ -84,6 +102,7 @@ function createPlayerSession(id) {
          stop: () => electron.ipcRenderer.invoke(channel('player:stop'), id),
          seek: (seconds) => electron.ipcRenderer.invoke(channel('player:seek'), id, seconds),
          setVolume: (value) => electron.ipcRenderer.invoke(channel('player:set-volume'), id, value),
@@ -117,7 +377,16 @@ index d1d823b..6051885 100644
          setRenderSize: (width, height) => electron.ipcRenderer.invoke(channel('player:set-render-size'), id, { width, height }),
          setRenderMode: (mode) => electron.ipcRenderer.invoke(channel('player:set-render-pipeline'), id, pipelineForRenderMode(mode)),
          destroy: async () => {
-@@ -164,4 +165,4 @@ function exposeMpvApi() {
+@@ -91,7 +110,7 @@ function createPlayerSession(id) {
+                 return;
+             destroyed = true;
+             disposeAll();
+-            await electron.ipcRenderer.invoke(channel('player:destroy'), id);
++            return electron.ipcRenderer.invoke(channel('player:destroy'), id);
+         },
+         onFrame: (callback) => {
+             const listener = (_event, frame) => {
+@@ -164,4 +183,4 @@ function exposeMpvApi() {
      electron.contextBridge.exposeInMainWorld('_electronMpvVideo', mpvApi);
      apiExposed = true;
  }
@@ -152,9 +421,10 @@ index 6dc9221..85a2993 100644
 \ No newline at end of file
 +//# sourceMappingURL=mpv-video.d.ts.map
 diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_modules/electron-mpv-video/dist/renderer/mpv-video.js
+index 355f95b..607e8bf 100644
 --- a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js
 +++ b/node_modules/electron-mpv-video/dist/renderer/mpv-video.js
-@@ -28,6 +28,8 @@
+@@ -28,6 +28,8 @@ class WebGLUploadRenderer {
      texture;
      vao;
      samplerLocation;
@@ -163,7 +433,7 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
      constructor(canvas) {
          this.canvas = canvas;
          const gl = canvas.getContext('webgl2', {
-@@ -87,9 +89,18 @@
+@@ -87,10 +89,19 @@ class WebGLUploadRenderer {
          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
          gl.uniform1i(samplerLocation, 0);
@@ -172,32 +442,56 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
          this.texture = texture;
          this.vao = vao;
          this.samplerLocation = samplerLocation;
-+    }
+     }
 +    destroy() {
 +        this.gl.deleteTexture(this.texture);
 +        this.gl.deleteVertexArray(this.vao);
 +        this.gl.deleteBuffer(this.buffer);
 +        this.gl.deleteProgram(this.program);
 +        this.canvas.width = this.canvas.height = 1;
-     }
++    }
      resize(width, height) {
          if (this.canvas.width !== width || this.canvas.height !== height) {
-@@ -152,6 +163,14 @@
-     constructor(canvas) {
+             this.canvas.width = width;
+@@ -140,6 +151,19 @@ class WebGLUploadRenderer {
+         return program;
+     }
+ }
++// Avoid repeatedly hitting the same failed GPU in this document.
++let sharedTextureFailed = false;
++async function waitForGpu(task, timeout) {
++    let timer;
++    try {
++        await Promise.race([task, new Promise((_, reject) => {
++            timer = setTimeout(() => reject(new Error('WebGPU operation timed out')), timeout);
++        })]);
++    }
++    finally {
++        clearTimeout(timer);
++    }
++}
+ class SharedTextureWebGpuRenderer {
+     name = 'Shared texture';
+     canvas;
+@@ -153,6 +177,17 @@ class SharedTextureWebGpuRenderer {
          this.canvas = canvas;
          this.ready = this.init();
-+    }
+     }
 +    async destroy() {
 +        await this.ready.catch(() => {});
-+        try { await this.device?.queue.onSubmittedWorkDone(); } catch {}
++        if (this.device) {
++            try { await waitForGpu(this.device.queue.onSubmittedWorkDone(), 1500); }
++            catch { sharedTextureFailed = true; }
++        }
 +        this.context?.unconfigure();
 +        this.device?.destroy();
 +        this.context = this.device = this.pipeline = this.sampler = null;
 +        this.canvas.width = this.canvas.height = 1;
-     }
++    }
      resize(width, height) {
          if (this.canvas.width !== width || this.canvas.height !== height) {
-@@ -285,6 +304,7 @@
+             this.canvas.width = width;
+@@ -285,6 +320,7 @@ export class MpvVideoElement extends HTMLElement {
      disposers = [];
      ready = null;
      destroying = null;
@@ -205,7 +499,7 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
      renderMode = 'shared-texture';
      status = 'Idle';
      openedSource = '';
-@@ -354,7 +374,9 @@
+@@ -354,7 +390,9 @@ export class MpvVideoElement extends HTMLElement {
          }
      }
      disconnectedCallback() {
@@ -216,7 +510,7 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
      }
      attributeChangedCallback(name, oldValue, newValue) {
          if (oldValue === newValue)
-@@ -372,13 +394,20 @@
+@@ -372,13 +410,20 @@ export class MpvVideoElement extends HTMLElement {
          }
      }
      async open(filePath) {
@@ -242,7 +536,7 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
          this.openedSource = filePath;
          if (this.getAttribute('src') !== filePath)
              this.setAttribute('src', filePath);
-@@ -386,28 +415,32 @@
+@@ -386,28 +431,32 @@ export class MpvVideoElement extends HTMLElement {
          this.dispatchState();
      }
      async play() {
@@ -285,7 +579,7 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
      }
      async setRenderMode(mode) {
          await this.ensureReady();
-@@ -427,7 +460,10 @@
+@@ -427,7 +476,10 @@ export class MpvVideoElement extends HTMLElement {
      async destroy() {
          if (this.destroying)
              return this.destroying;
@@ -297,7 +591,7 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
          this.destroying = task;
          try {
              await task;
-@@ -438,16 +474,30 @@
+@@ -438,16 +490,33 @@ export class MpvVideoElement extends HTMLElement {
          }
      }
      async destroyInternal() {
@@ -320,7 +614,10 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
 +            // Drain submitted GPU work before the native shared texture is freed.
 +            await this.sharedRenderer?.destroy();
 +        } finally {
-+            try { await player?.destroy(); }
++            try {
++                if (await player?.destroy() === 'texture-stalled')
++                    sharedTextureFailed = true;
++            }
 +            finally {
 +                this.webglRenderer?.destroy();
 +                for (const canvas of [this.canvas2d, this.webglCanvas, this.sharedCanvas])
@@ -332,24 +629,63 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
          }
          this.ready = null;
          this.openedSource = '';
-@@ -459,6 +509,7 @@
+@@ -459,43 +528,79 @@ export class MpvVideoElement extends HTMLElement {
          void ready.catch((error) => this.emitError(error));
      }
      async initialize() {
 +        const epoch = this.lifecycleEpoch;
          this.canvasRenderer = new Canvas2DRenderer(this.canvas2d);
          this.activeRenderer = this.canvasRenderer;
++        const requestedMode = this.getAttribute('render-mode') ?? this.renderMode;
          try {
-@@ -483,11 +534,16 @@
+             this.webglRenderer = new WebGLUploadRenderer(this.webglCanvas);
+             this.activeRenderer = this.webglRenderer;
+             this.renderMode = 'webgl';
          }
-         const requestedMode = this.getAttribute('render-mode') ?? this.renderMode;
+         catch (error) {
+-            this.emitError(error);
++            console.warn('WebGL unavailable, keeping Canvas 2D as fallback', error);
+         }
+-        if (window._electronMpvVideo.supportsSharedTexture) {
++        if (requestedMode === 'shared-texture' && window._electronMpvVideo.supportsSharedTexture && !sharedTextureFailed) {
++            const sharedRenderer = new SharedTextureWebGpuRenderer(this.sharedCanvas);
+             try {
+-                const sharedRenderer = new SharedTextureWebGpuRenderer(this.sharedCanvas);
+-                await sharedRenderer.prepare();
++                await waitForGpu(sharedRenderer.prepare(), 5000);
+                 this.sharedRenderer = sharedRenderer;
+-                this.activeSharedRenderer = sharedRenderer;
+-                this.renderMode = 'shared-texture';
+             }
+             catch (error) {
+-                this.emitError(error);
++                sharedTextureFailed = true;
++                console.warn('WebGPU unavailable, using software frames', error);
++                void sharedRenderer.destroy().catch(error => console.warn('WebGPU cleanup failed', error));
+             }
+         }
+-        const requestedMode = this.getAttribute('render-mode') ?? this.renderMode;
++        if (epoch !== this.lifecycleEpoch || !this.isConnected)
++            throw new Error('Player was destroyed during open');
          this.renderMode = this.resolveRenderMode(requestedMode);
 -        this.player = await window._electronMpvVideo.create({
-+        const player = await window._electronMpvVideo.create({
++        const createPlayer = () => window._electronMpvVideo.create({
              renderMode: this.renderMode,
              width: this.clientWidth || 960,
              height: this.clientHeight || 540,
          });
++        let player;
++        try {
++            player = await createPlayer();
++        }
++        catch (error) {
++            if (this.renderMode !== 'shared-texture' || epoch !== this.lifecycleEpoch || !this.isConnected)
++                throw error;
++            sharedTextureFailed = true;
++            console.warn('Native shared textures unavailable, using software frames', error);
++            this.renderMode = this.resolveRenderMode('webgl');
++            player = await createPlayer();
++        }
 +        if (epoch !== this.lifecycleEpoch || !this.isConnected) {
 +            await player.destroy();
 +            throw new Error('Player was destroyed during open');
@@ -357,8 +693,33 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
 +        this.player = player;
          this.activeSharedRenderer = this.renderMode === 'shared-texture' ? this.sharedRenderer : null;
          this.activeRenderer = this.renderMode === 'webgl' ? this.webglRenderer : this.canvasRenderer;
++        const onContextLost = () => {
++            if (this.renderMode !== 'webgl' || this.player !== player)
++                return;
++            // Software frames can be drawn directly without reopening the file.
++            this.renderMode = 'canvas2d';
++            this.activeRenderer = this.canvasRenderer;
++            this.updateVisibleSurface();
++            this.updateRenderSize();
++            this.dispatchState();
++        };
++        this.webglCanvas.addEventListener('webglcontextlost', onContextLost);
++        this.disposers.push(() => this.webglCanvas.removeEventListener('webglcontextlost', onContextLost));
          this.disposers.push(this.player.onFrame((frame) => {
-@@ -507,10 +563,14 @@
+             if (this.renderMode === 'shared-texture')
+                 return;
+             this.activeRenderer?.draw(frame);
+         }));
+-        if (this.sharedRenderer) {
++        if (this.activeSharedRenderer) {
++            void this.activeSharedRenderer.device.lost.then(info => {
++                if (epoch === this.lifecycleEpoch && this.player === player && this.activeSharedRenderer)
++                    this.handlePlayerEvent({ playerId: player.id, type: 'render-error', data: info.message || 'WebGPU device lost' });
++            });
+             this.disposers.push(this.player.onSharedTextureFrame(async (frame) => {
+                 if (this.renderMode !== 'shared-texture')
+                     return;
+@@ -507,10 +612,14 @@ export class MpvVideoElement extends HTMLElement {
          this.resizeObserver.observe(this);
          this.updateVisibleSurface();
          this.updateRenderSize();
@@ -376,7 +737,7 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
              this.openedSource = this.src;
              this.status = 'Loaded';
          }
-@@ -545,10 +605,16 @@
+@@ -545,10 +654,16 @@ export class MpvVideoElement extends HTMLElement {
          this.surfaceRoot.append(style, this.canvas2d, this.webglCanvas, this.sharedCanvas);
      }
      async ensureReady() {
@@ -396,7 +757,7 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
      }
      resolveRenderMode(mode) {
          if (mode === 'shared-texture' && this.sharedRenderer)
-@@ -569,9 +635,9 @@
+@@ -569,12 +684,17 @@ export class MpvVideoElement extends HTMLElement {
          const ratio = window.devicePixelRatio || 1;
          const width = Math.max(160, Math.floor(rect.width * ratio));
          const height = Math.max(90, Math.floor(rect.height * ratio));
@@ -409,24 +770,36 @@ diff --git a/node_modules/electron-mpv-video/dist/renderer/mpv-video.js b/node_m
          this.player?.setRenderSize(width, height).catch((error) => this.emitError(error));
      }
      handlePlayerEvent(event) {
-@@ -632,4 +698,3 @@
++        if (event.type === 'render-error' && this.renderMode === 'shared-texture') {
++            sharedTextureFailed = true;
++            this.dispatchEvent(new CustomEvent('mpv-event', { detail: event }));
++            return;
++        }
+         if (event.type === 'render-error' || event.type === 'event-error') {
+             this.status = event.type;
+             this.emitError(event.data);
+@@ -632,4 +752,3 @@ export class MpvVideoElement extends HTMLElement {
          }));
      }
  }
 -//# sourceMappingURL=mpv-video.js.map
 \ No newline at end of file
 diff --git a/node_modules/electron-mpv-video/dist/shared/types.d.ts b/node_modules/electron-mpv-video/dist/shared/types.d.ts
-index 1da1aa4..0f90c2e 100644
+index 1da1aa4..39532e3 100644
 --- a/node_modules/electron-mpv-video/dist/shared/types.d.ts
 +++ b/node_modules/electron-mpv-video/dist/shared/types.d.ts
-@@ -27,6 +27,7 @@ export type MpvPlayerSession = {
+@@ -27,9 +27,10 @@ export type MpvPlayerSession = {
      stop(): Promise<void>;
      seek(seconds: number): Promise<void>;
      setVolume(value: number): Promise<void>;
 +    setProperty(name: 'speed' | 'mute' | 'vid' | 'aid' | 'sid' | 'cache-pause', value: string): Promise<void>;
      setRenderSize(width: number, height: number): Promise<void>;
      setRenderMode(mode: RenderMode): Promise<void>;
-     destroy(): Promise<void>;
+-    destroy(): Promise<void>;
++    destroy(): Promise<void | 'texture-stalled'>;
+     onFrame(callback: (frame: PlayerFrame) => void): Dispose;
+     onSharedTextureFrame(callback: (frame: VideoFrame) => Promise<void> | void): Dispose;
+     onEvent(callback: (event: PlayerEvent) => void): Dispose;
 @@ -56,4 +57,4 @@ declare global {
          _electronMpvVideo: ElectronMpvVideoApi;
      }

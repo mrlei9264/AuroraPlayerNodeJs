@@ -592,12 +592,19 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
           toast('error', t(key), discUnavailable ? { title: t('playbackError') } : undefined)
           return
         }
-        if (request.mediaIds.length > 1) lastPlayListRef.current = request.mediaIds
+        // A single item is also a queue. Never inherit the previous list.
+        lastPlayListRef.current = request.mediaIds.slice()
+        if (plan.kind === 'video' && navRef.current.section !== 'player') {
+          // Background music can advance to video from the island or at EOF.
+          // Only the video route mounts the surface needed to open mpv.
+          navigate({ section: 'player' })
+        }
+        if (sessionRef.current.mediaId !== plan.item?.id) engine.persistPlaybackProgress()
         if (plan.item) {
           const item = plan.item
           const startedAt = Date.now()
           setLibrary((items) => items.map((entry) => entry.id === item.id
-            ? { ...entry, lastPlayedAt: startedAt, lastPosition: settingsRef.current?.resumePlayback !== false ? plan.resumePosition : 0, duration: item.duration || entry.duration }
+            ? { ...entry, lastPlayedAt: startedAt, duration: item.duration || entry.duration }
             : entry))
         }
         engine.load(plan, sessionRef.current.volume, sessionRef.current.muted, sessionRef.current.speed)
@@ -626,13 +633,16 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     async () => {
       const mediaId = session.mediaId
       if (mediaId == null) return
-      await playRequest({ mediaIds: [mediaId], index: 0, action: 'restart' }, false)
+      const ids = lastPlayListRef.current
+      const index = ids.indexOf(mediaId)
+      await playRequest({ mediaIds: index < 0 ? [mediaId] : ids, index: Math.max(0, index), action: 'play' }, false)
     },
     [playRequest, session.mediaId]
   )
 
   const navQueue = useCallback(
     async (action: 'previous' | 'next' | 'naturalEnd') => {
+      if (action === 'naturalEnd' && activePlayRequest.current) return
       const current = sessionRef.current.mediaId
       if (current == null) return
       const libraryMap = indexRef.current
@@ -641,7 +651,10 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
         return item != null && !item.isImage && item.sourceAvailable
       }
       let ids = lastPlayListRef.current.filter(usable)
-      if (!ids.includes(current)) {
+      // Manual skips from a standalone track use its library, while EOF
+      // stays within the selected queue (including a one-track repeat).
+      const manualSingle = action !== 'naturalEnd' && lastPlayListRef.current.length === 1
+      if (manualSingle || !ids.includes(current)) {
         if (action === 'naturalEnd') return
         const audio = sessionRef.current.kind === 'audio'
         ids = libraryRef.current
@@ -1134,7 +1147,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
           const now = Date.now()
           const progress = libraryProgressRef.current
           const mediaChanged = progress.mediaId !== s.mediaId
-          const playing = s.loaded && !s.paused && s.phase !== 'error'
+          const playing = s.loaded && !s.paused && !s.seeking && s.phase !== 'error'
           const justStarted = playing && (mediaChanged || !progress.playing)
           progress.mediaId = s.mediaId
           progress.playing = playing

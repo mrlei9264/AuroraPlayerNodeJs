@@ -83,6 +83,23 @@ const broadcast = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload)
 }
 
+// Give the renderer time to release its last frame. If it stops responding,
+// closing the window lets mpv finish cleanup through the document teardown.
+async function waitForMpvShutdown(cleanup: Promise<void> | undefined): Promise<void> {
+  if (!cleanup) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      cleanup,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out waiting for mpv to release video frames')), 3000)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function createWindow(): void {
   const colorTheme = colorThemeAt(settingsStore.get('accentIndex'))
   mainWindow = new BrowserWindow({
@@ -118,9 +135,6 @@ function createWindow(): void {
   mainWindow.on('enter-full-screen', () => mainWindow?.webContents.send(E.winState, { maximized: mainWindow?.isMaximized() ?? false, fullscreen: true }))
   mainWindow.on('leave-full-screen', () => mainWindow?.webContents.send(E.winState, { maximized: mainWindow?.isMaximized() ?? false, fullscreen: false }))
 
-  // Keep the renderer frame alive until mpv has drained any shared-texture
-  // transfers. Electron drops a destroyed frame's texture references eagerly;
-  // a later GPU release callback would otherwise try to release a missing id.
   const windowToClose = mainWindow
   let closeCleanupComplete = false
   windowCleanupPromise = null
@@ -132,12 +146,12 @@ function createWindow(): void {
     windowCleanupPromise = (async () => {
       try {
         await playbackIpc?.flushPlaybackBeforeClose(windowToClose)
-        await mpvMain?.detachWindow(windowToClose)
+        await waitForMpvShutdown(mpvMain?.detachWindow(windowToClose))
       } catch (error) {
         logger.error('playback', `libmpv window shutdown failed: ${error instanceof Error ? error.message : String(error)}`)
       } finally {
         closeCleanupComplete = true
-        windowToClose.close()
+        if (!windowToClose.isDestroyed()) windowToClose.close()
       }
     })()
   })
@@ -429,7 +443,7 @@ async function bootstrap(): Promise<void> {
         mediaServer.dispose()
         settingsStore.flush()
         await windowCleanupPromise
-        await mpvMain?.dispose()
+        await waitForMpvShutdown(mpvMain?.dispose())
       } catch (error) {
         logger.error('playback', `libmpv shutdown failed: ${error instanceof Error ? error.message : String(error)}`)
       } finally {

@@ -247,12 +247,9 @@ export class PlaybackIpc {
     this.activeMediaId = plan.item?.id ?? null
     this.deps.onPlay(plan, request)
     if (!plan.item) return
-    // Commit the accepted playback action before any probe can publish another
-    // library snapshot, so it cannot overwrite the renderer's new history.
+    // Opening may fail before the first frame. Keep the saved position until
+    // the player reports a loaded session with a confirmed playback position.
     this.deps.repo.touchPlayed(plan.item.id)
-    if (this.deps.settings.get('resumePlayback') && !isBlurayDriveMedia(plan.item)) {
-      this.deps.repo.updatePlaybackProgress(plan.item.id, plan.resumePosition, plan.item.duration)
-    }
     this.deps.library.publishItems([plan.item.id])
     this.deps.probe.request(plan.item.id, coverFrames)
   }
@@ -264,7 +261,8 @@ export class PlaybackIpc {
       return
     }
     this.deps.logger.debug('session', `state=${state.phase} media=${state.mediaId} pos=${state.position.toFixed(1)}${state.phase === 'error' && state.error ? ` error=${state.error}` : ''}`)
-    if (this.deps.settings.get('resumePlayback') && state.mediaId != null && state.duration > 0) {
+    if (state.loaded && !state.seeking && state.phase !== 'loading' && state.phase !== 'error'
+      && this.deps.settings.get('resumePlayback') && state.mediaId != null && state.duration > 0) {
       const item = this.deps.repo.findById(state.mediaId)
       if (item && !isBlurayDriveMedia(item)) this.deps.repo.updatePlaybackProgress(state.mediaId, state.position, state.duration)
     }
