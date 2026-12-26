@@ -3,8 +3,37 @@ import { displayMediaTitle, formatTime } from '../../shared/types'
 import { FilledIcon, Icon } from '../core/icons'
 import { coverUrl } from '../core/player'
 import { useRuntime } from '../core/runtime'
+import { useSystemReducedMotion } from '../core/systemMotion'
+import { useVisualQuality } from '../core/visualQuality'
 import { useArtworkTint } from '../shared/artworkTint'
 import { useVideoArtwork } from '../shared/videoArtwork'
+
+function IslandWave({ audioPlayer }: { audioPlayer: boolean }) {
+  const { engine, settings } = useRuntime('engine', 'settings')
+  const quality = useVisualQuality()
+  const reducedMotion = useSystemReducedMotion() || settings?.reducedMotion
+  const bars = useRef<HTMLSpanElement>(null)
+  // Reuse the player's spectrum only while its visualization is enabled.
+  // Browsing the library should not start a separate PCM decoder for an icon.
+  const live = audioPlayer && quality !== 'saver' && !reducedMotion
+  useEffect(() => {
+    if (!live || !bars.current) return
+    const columns = Array.from(bars.current.querySelectorAll('i'))
+    return engine.onVisualizerFrame(({ samples, pulse }) => {
+      const width = samples.length / columns.length
+      columns.forEach((column, index) => {
+        const start = Math.round(index * width)
+        const end = Math.round((index + 1) * width)
+        let power = 0
+        for (let i = start; i < end; i++) power += samples[i] ** 2
+        const level = Math.sqrt(power / (end - start))
+        column.style.setProperty('--bar-scale', String(Math.min(1, 0.12 + level * 1.1 + pulse * 0.18)))
+      })
+    })
+  }, [engine, live])
+
+  return <span ref={bars} className="island-wave" data-live={live}><i /><i /><i /><i /><i /></span>
+}
 
 function IslandTimeline({ duration, position }: { duration: number; position: number }) {
   const { t, seek, beginSeek, commitSeek } = useRuntime('t', 'seek', 'beginSeek', 'commitSeek')
@@ -89,7 +118,8 @@ export function IslandPlayback({ expanded, onToggle, children }: React.PropsWith
           <span className="island-signal" aria-hidden="true">
             {failed ? <Icon name="alert" /> : busy ? <Icon name="refresh" className="island-spinner" />
               : session.paused ? <FilledIcon name="pause" size={17} />
-              : <span className="island-wave"><i /><i /><i /><i /><i /></span>}
+              : session.muted || !session.volume ? <Icon name="volumeMute" size={17} />
+              : <IslandWave audioPlayer={audio && nav.section === 'player'} />}
           </span>
           {expanded && <Icon name="chevronUp" size={16} />}
         </button>

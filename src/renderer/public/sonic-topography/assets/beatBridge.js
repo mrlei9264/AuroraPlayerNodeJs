@@ -21,14 +21,19 @@ export function updateVisualizerSpectrum(samples) {
   })
 }
 
-export function registerBeatBridge(listener) {
+export function registerBeatBridge(engine) {
+  // The bundled scene registers its audio engine before its trigger exists.
+  // Resolve it at beat time and undo the scene's 40x gain and 0.4 shader scale.
+  const listener = typeof engine === 'function' ? engine
+    : strength => engine.onFreqTrigger?.(strength / 16, 'Kick', 'Pulse')
   beatListener = listener
   return () => {
     if (beatListener === listener) beatListener = null
   }
 }
 
-export function applyVisualizerBeat(beat) {
+export function applyVisualizerBeat(beat, pulse = beat) {
+  window.__auroraBeatEnvelope = clamp(pulse)
   const strength = clamp(beat)
   if (strength > 0) beatListener?.(strength)
 }

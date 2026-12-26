@@ -4263,20 +4263,15 @@ No matching component was found for:
       return fract(sin(dot(st.xy, vec2(12.9898,78.233))) * 43758.5453123);
     }
 
-    // Eased lift: ease-out-cubic for smooth rise + subtle elastic overshoot at high energy
+    // Keep a positive slope at full scale so loud sections still articulate.
     float easeLift(float raw, float maxHeight) {
       float x = clamp(raw, 0.0, 1.0);
-      float eased = 1.0 - pow(1.0 - x, 2.5);
-      float overshoot = sin(x * 6.283 * 1.5) * exp(-x * 4.0) * 0.15;
-      return (eased + overshoot) * maxHeight;
+      return (x + 0.28 * x * (1.0 - x)) * maxHeight;
     }
 
-    // Flow lift: quick initial response, soft peak with gentle pulsing mid-energy
     float flowLift(float raw, float maxHeight) {
       float x = clamp(raw, 0.0, 1.0);
-      float eased = pow(x, 0.75);
-      float breathe = sin(x * 3.14159) * 0.12;
-      return (eased + breathe) * maxHeight;
+      return pow(x, 0.92) * maxHeight;
     }
 
     void main() {
@@ -4384,10 +4379,13 @@ No matching component was found for:
       float speed = 14.0;        // 波纹扩散速度
       float width = 5.0;         // 波纹宽度
 
-      for(int i = 0; i < 10; i++) {
+      // The scene writes a ring of 20 ripples. Skip expired waves before
+      // doing any per-column distance or falloff calculations.
+      for(int i = 0; i < 20; i++) {
         if(uRipples[i].isActive > 0.0) {
-           float dist = length(pos2D - uRipples[i].pos);
            float timeSince = uTime - uRipples[i].time;
+           if (timeSince < 0.0 || timeSince >= 2.5) continue;
+           float dist = length(pos2D - uRipples[i].pos);
 
            float curSpeed = speed;
            float curWidth = width;
@@ -4406,7 +4404,7 @@ No matching component was found for:
            // Gaussian-like falloff
            float rippleWave = exp(-d*d / curWidth);
            // 衰减曲线
-           float fade = exp(-waveRadius / curFadeDist);
+           float fade = exp(-waveRadius / curFadeDist) * (1.0 - smoothstep(1.5, 2.5, timeSince));
            // 平滑强度曲线
            float strengthCurve = clamp(uRipples[i].strength * 0.4, 0.0, 1.0);
            float rPulse = rippleWave * fade * strengthCurve;
@@ -4482,7 +4480,8 @@ No matching component was found for:
       float rnd = random(vInstancePos);
       float centerDist = length(vInstancePos);
       
-      float normElevation = clamp(vElevation / 8.0, 0.0, 1.0);
+      // Roll off highlights gradually instead of clipping all tall columns.
+      float normElevation = vElevation <= 4.0 ? max(0.0, vElevation) / 8.0 : 1.0 - 2.0 / vElevation;
       
       // Base dark pillars
       vec3 cBase1 = uBaseColor1;

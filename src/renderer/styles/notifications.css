@@ -167,6 +167,11 @@
 .island-wave i:nth-child(3) { height: 100%; animation-delay: -.12s; }
 .island-wave i:nth-child(4) { height: 72%; animation-delay: -.46s; }
 .island-wave i:nth-child(5) { height: 54%; animation-delay: -.22s; }
+.island-wave[data-live='true'] i {
+  height: 100%;
+  transform: scaleY(var(--bar-scale, .12));
+  transition: transform 50ms linear;
+}
 
 [data-mode='notice'] .island-header { padding: 10px 14px; }
 [data-mode='playback'] .island-header { padding: 16px 17px 0; }
@@ -344,7 +349,7 @@
 .notification-clear { color: var(--island-secondary); }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:not(.reduce-motion) .aurora-frame:not([data-quality='saver']) .island-wave i {
+  html:not(.reduce-motion) .aurora-frame:not([data-quality='saver']) .island-wave[data-live='false'] i {
     animation-name: island-wave;
     animation-duration: 620ms;
     animation-timing-function: ease-in-out;

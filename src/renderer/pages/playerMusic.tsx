@@ -9,7 +9,7 @@ import { HudHost } from '../shell/shell'
 import { Icon } from '../core/icons'
 import { I } from '../../shared/channels'
 import { formatTime, isAudioExt, type MediaAudioFeatures } from '../../shared/types'
-import { AudioVisualizerDynamics, type VisualizerAudioFrame } from '../audio/spectrum'
+import type { VisualizerAudioFrame } from '../audio/spectrum'
 import { SPECTRUM_BANDS } from '../audio/frequencyBands'
 import { audioVisualizerPaletteForColorTheme } from '../audio/themes'
 import { NetworkMediaLoader } from './networkMediaLoader'
@@ -45,7 +45,6 @@ export function MusicPlayerPage() {
   const showSpectrum = visible && quality !== 'saver'
   const visualizerRef = useRef<HTMLIFrameElement>(null)
   const { sceneRef, contentRef } = useLiquidGlassScene<HTMLDivElement, HTMLDivElement>()
-  const [visualizerDynamics] = useState(() => new AudioVisualizerDynamics())
   const pendingSpectrumRef = useRef<VisualizerAudioFrame | null>(null)
   const playingRef = useRef(false)
   const beatMotionEnabledRef = useRef(!reducedMotion)
@@ -69,6 +68,7 @@ export function MusicPlayerPage() {
   const playbackModeLabel = t(playbackMode === 'one' ? 'singleRepeat' : playbackMode === 'shuffle' ? 'shufflePlayback' : 'sequentialPlayback')
   const networkMedia = Boolean(item && (item.sourceId !== null || item.protocol !== 'local'))
   const buffering = session.phase !== 'error' && (session.buffering || session.phase === 'loading' || session.phase === 'buffering')
+  const spectrumActive = !preparing && playing && !buffering && !session.seeking && volume > 0
   const titleFontFamily = useMemo(() => fontFamilyStack(settings.fontFamily), [settings.fontFamily])
 
   useEffect(() => {
@@ -99,8 +99,16 @@ export function MusicPlayerPage() {
   }, [theme])
 
   useEffect(() => {
-    playingRef.current = playing && !buffering && !session.seeking && !session.muted && session.volume > 0
-  }, [playing, buffering, session.seeking, session.muted, session.volume])
+    playingRef.current = spectrumActive
+    pendingSpectrumRef.current = null
+    // A paused engine can stop scheduling frames immediately. Clear the last
+    // pulse as well as the bars so a peak cannot remain lit until resume.
+    if (!spectrumActive) {
+      visualizerRef.current?.contentWindow?.postMessage({
+        type: 'aurora-audio-spectrum', samples: new Array<number>(SPECTRUM_BANDS).fill(0), beat: 0, pulse: 0
+      }, visualizerOrigin)
+    }
+  }, [spectrumActive, session.mediaId])
 
   useEffect(() => {
     beatMotionEnabledRef.current = !reducedMotion
@@ -112,17 +120,10 @@ export function MusicPlayerPage() {
     const frame = visualizerRef.current?.contentWindow
     const pending = pendingSpectrumRef.current
     if (frame && pending) {
-      frame.postMessage({ type: 'aurora-audio-spectrum', ...pending, beat: 0 }, visualizerOrigin)
+      frame.postMessage({ type: 'aurora-audio-spectrum', ...pending, beat: 0, pulse: 0 }, visualizerOrigin)
       pendingSpectrumRef.current = null
     }
   }, [visualizerReady])
-
-  useEffect(() => {
-    visualizerDynamics.reset()
-    pendingSpectrumRef.current = null
-    const frame = visualizerRef.current?.contentWindow
-    frame?.postMessage({ type: 'aurora-audio-spectrum', samples: new Array<number>(SPECTRUM_BANDS).fill(0), beat: 0 }, visualizerOrigin)
-  }, [session.mediaId, visualizerDynamics])
 
   useEffect(() => {
     if (!showSpectrum) {
@@ -130,17 +131,18 @@ export function MusicPlayerPage() {
       pendingSpectrumRef.current = null
       return
     }
-    return engine.onSpectrum((samples) => {
-      const audio = visualizerDynamics.process(samples, playingRef.current)
-      if (!beatMotionEnabledRef.current) audio.beat = 0
+    return engine.onVisualizerFrame((audio) => {
+      if (!playingRef.current) return
       const frame = visualizerRef.current?.contentWindow
       if (!frame || !visualizerReadyRef.current) {
         pendingSpectrumRef.current = audio
         return
       }
-      frame.postMessage({ type: 'aurora-audio-spectrum', ...audio }, visualizerOrigin)
+      const { samples, beat, pulse } = audio
+      const motion = beatMotionEnabledRef.current
+      frame.postMessage({ type: 'aurora-audio-spectrum', samples, beat: motion ? beat : 0, pulse: motion ? pulse : 0 }, visualizerOrigin)
     })
-  }, [engine, visualizerDynamics, showSpectrum])
+  }, [engine, showSpectrum])
 
   useEffect(() => {
     const frame = visualizerRef.current?.contentWindow

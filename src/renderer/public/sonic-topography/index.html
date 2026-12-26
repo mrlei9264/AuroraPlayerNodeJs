@@ -91,7 +91,7 @@
               lastAt: performance.now()
             }
             audioListener?.(pendingAudio)
-            applyVisualizerBeat(event.data.beat)
+            applyVisualizerBeat(event.data.beat, event.data.pulse)
           }
           if (event.data?.type === 'aurora-visualizer-config') {
             pendingConfig = event.data.properties

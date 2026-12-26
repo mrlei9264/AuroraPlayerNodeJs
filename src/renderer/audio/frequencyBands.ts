@@ -1,4 +1,7 @@
 export const SPECTRUM_BANDS = 128
+export const SPECTRUM_MIN_DB = -90
+export const SPECTRUM_MAX_DB = -6
+const NOISE_FLOOR_DB = SPECTRUM_MIN_DB + 1.3
 const MIN_HZ = 20
 const MAX_HZ = 12_000
 const BAND_RATIO = (MAX_HZ / MIN_HZ) ** (1 / (SPECTRUM_BANDS - 1))
@@ -24,7 +27,8 @@ export function mapFrequencyBands(decibels: ArrayLike<number>, binHz: number, ou
       const b = Math.max(-160, decibels[Math.min(first + 1, decibels.length - 1)])
       db = a + (b - a) * fraction
     }
-    const normalized = Math.max(0, Math.min(1, (db + 90) / 72))
-    output[band] = Math.max(0, (normalized - 0.018) / 0.982) ** 0.72
+    // Preserve the noise gate but leave room above -18 dB for loud transients.
+    const level = (db - NOISE_FLOOR_DB) / (SPECTRUM_MAX_DB - NOISE_FLOOR_DB)
+    output[band] = Math.max(0, Math.min(1, level)) ** 0.9
   }
 }

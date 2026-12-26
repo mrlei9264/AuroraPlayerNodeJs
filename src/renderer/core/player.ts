@@ -2,7 +2,8 @@ import type { MpvVideoElement, MpvVideoState } from 'electron-mpv-video/renderer
 import { I } from '../../shared/channels'
 import type { Chapter, MediaTrackCatalog, PlayPlan, SessionState, TrackInfo } from '../../shared/types'
 import { PcmSpectrum } from '../audio/pcmSpectrum'
-import { mapFrequencyBands, SPECTRUM_BANDS } from '../audio/frequencyBands'
+import { AudioVisualizerDynamics, type VisualizerAudioFrame } from '../audio/spectrum'
+import { mapFrequencyBands, SPECTRUM_BANDS, SPECTRUM_MAX_DB, SPECTRUM_MIN_DB } from '../audio/frequencyBands'
 import { blurayTrackCatalog } from './blurayTracks'
 
 function usesDiscTracks(plan: PlayPlan | null): boolean {
@@ -100,7 +101,8 @@ export class PlayerEngine {
   private sourceNode: MediaElementAudioSourceNode | null = null
   private spectrum = new Float32Array(SPECTRUM_BANDS)
   private readonly pcmSpectrum = new PcmSpectrum()
-  private readonly spectrumListeners = new Set<(samples: Float32Array) => void>()
+  private readonly dynamics = new AudioVisualizerDynamics()
+  private readonly spectrumListeners = new Set<(frame: VisualizerAudioFrame) => void>()
   private lastSpectrumAt = 0
   private raf = 0
   private heartbeat = 0
@@ -188,17 +190,24 @@ export class PlayerEngine {
     this.hiddenHost.remove()
   }
 
-  onSpectrum(listener: (samples: Float32Array) => void): () => void {
+  onVisualizerFrame(listener: (frame: VisualizerAudioFrame) => void): () => void {
     this.spectrumListeners.add(listener)
-    this.reschedule()
+    if (this.spectrumListeners.size === 1) this.reschedule()
     return () => {
       this.spectrumListeners.delete(listener)
-      if (!this.spectrumListeners.size) { this.pcmSpectrum.reset(); this.reschedule() }
+      if (!this.spectrumListeners.size) {
+        this.dynamics.reset()
+        this.pcmSpectrum.reset()
+        this.reschedule()
+      }
     }
   }
 
-  private emitSpectrum(samples: Float32Array): void {
-    for (const listener of this.spectrumListeners) listener(samples)
+  private emitSpectrum(samples: Float32Array, playing: boolean): void {
+    if (!this.spectrumListeners.size) return
+    // Detect beats once so the topography and island share the same envelope.
+    const frame = this.dynamics.process(samples, playing)
+    for (const listener of this.spectrumListeners) listener(frame)
   }
 
   attach(container: HTMLElement, muted: boolean, volume: number, speed: number): void {
@@ -1025,8 +1034,8 @@ private ensureAudioGraph(): void {
       if (this.ctx.state === 'suspended') this.runCommand(() => this.ctx!.resume())
       this.analyser = this.ctx.createAnalyser()
       this.analyser.fftSize = 2048
-      this.analyser.minDecibels = -90
-      this.analyser.maxDecibels = -18
+      this.analyser.minDecibels = SPECTRUM_MIN_DB
+      this.analyser.maxDecibels = SPECTRUM_MAX_DB
       this.analyser.smoothingTimeConstant = 0
       this.analyser.connect(this.ctx.destination)
       this.sourceNode = this.ctx.createMediaElementSource(audio)
@@ -1052,7 +1061,7 @@ private ensureAudioGraph(): void {
     this.analyser = null
     this.ctx = null
     this.spectrum.fill(0)
-    this.emitSpectrum(new Float32Array(this.spectrum))
+    this.emitSpectrum(this.spectrum, false)
     if (context && context.state !== 'closed') void context.close().catch(() => void 0)
   }
 
@@ -1075,12 +1084,12 @@ private ensureAudioGraph(): void {
         this.analyser.getFloatFrequencyData(this.frequencyData)
         mapFrequencyBands(this.frequencyData, this.ctx.sampleRate / this.analyser.fftSize, this.spectrum)
       } else this.spectrum.fill(0)
-      this.emitSpectrum(new Float32Array(this.spectrum))
+      this.emitSpectrum(this.spectrum, playing)
     } else if (!document.hidden && this.mpvAudio && this.session.mediaId != null && this.spectrumListeners.size && now - this.lastSpectrumAt >= 20) {
       this.lastSpectrumAt = now
       const playing = this.session.loaded && !this.session.paused && !this.session.buffering &&
-        !this.session.seeking && !this.seekingGesture && this.seekTarget === null
-      this.emitSpectrum(this.pcmSpectrum.sample(this.session.mediaId, this.session.position, playing, this.muted ? 0 : this.volume / 100))
+        !this.session.seeking && !this.seekingGesture && this.seekTarget === null && !this.muted && this.volume > 0
+      this.emitSpectrum(this.pcmSpectrum.sample(this.session.mediaId, this.session.position, playing, this.volume / 100), playing)
     }
     if (this.session.kind === 'audio' && this.video && !this.video.paused) {
       this.updateAudioPosition(this.video)
