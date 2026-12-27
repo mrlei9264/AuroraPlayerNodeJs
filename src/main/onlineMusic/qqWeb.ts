@@ -1,7 +1,7 @@
 import { BrowserWindow, session } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { MusicCollection, MusicEntry, MusicPageResult, MusicProfile, MusicRequest } from '../../shared/onlineMusic'
-import { qqDetails, qqLibraryPage, resolveQQTrack } from './qqMusic'
+import { accountId, qqDetails, qqLibraryPage, qqSearch, resolveQQTrack } from './qqMusic'
 import { MusicError, pageOf, type MusicProvider } from './provider'
 
 const home = 'https://y.qq.com/'
@@ -69,7 +69,8 @@ const profileUI = String.raw`
   const avatar = document.querySelector('img.profile__cover') ||
     document.querySelector('img.top_login__cover, .top_login__cover img, .mod_top_login img[src*="qlogo"]')
   if (!name && !avatar) return null
-  return { nickname: name || '', avatar: avatar?.currentSrc || avatar?.src || '' }
+  const badge = document.querySelector('.profile__tit img.lv_icon')
+  return { nickname: name || '', avatar: avatar?.currentSrc || avatar?.src || '', badgeUrl: badge?.currentSrc || badge?.src || '' }
 `
 const playlistsUI = String.raw`
   const result = []
@@ -99,7 +100,8 @@ const songsUI = String.raw`
     const albumId = album?.pathname.split('/').filter(Boolean).at(-1)
     const cover = /^[a-zA-Z0-9]{6,32}$/.test(albumId || '') ?
       'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + albumId + '.jpg' : row.querySelector('img')?.src
-    result.push({ id, title: a.innerText, playable: !row.querySelector('.songlist__item--disable') &&
+    result.push({ id, title: a.innerText, access: row.querySelector('.songlist__icon--vip, .icon_vip') ? 'vip' : undefined,
+      playable: !row.querySelector('.songlist__item--disable') &&
       !row.matches('.songlist__item--disable,[aria-disabled="true"]'), artist: [...row.querySelectorAll('a[href*="/singer/"]')].map(x => x.innerText).join(' / '),
       album: album?.innerText, cover,
       seconds: time ? +time[1]*60 + +time[2] : 0 })
@@ -115,7 +117,8 @@ export class QQWeb implements MusicProvider {
   private browseTask?: AbortController
   private previewList?: { key: string; items: MusicEntry[] }
   private detailRequest?: AbortController
-  private known = new Set<string>()
+  userId = ''
+  readonly songs = new Map<string, MusicEntry>()
   private playlists = new Set<string>()
 
   constructor(private owner: () => BrowserWindow | null) {}
@@ -161,25 +164,41 @@ export class QQWeb implements MusicProvider {
   }
 
   private library(id: string) {
-    if (!this.isolated || !songId.test(id) || !this.known.has(id)) throw new MusicError('qqUnavailable')
+    if (!this.isolated || !songId.test(id) || !this.songs.get(id)?.playable) throw new MusicError('qqUnavailable')
     return this.isolated
   }
 
   // The address is consumed only by the main process, never returned via request().
-  resolveTrack(id: string, signal: AbortSignal) {
-    return resolveQQTrack(this.library(id), id, signal)
+  async resolveTrack(id: string, signal: AbortSignal) {
+    const session = this.library(id)
+    const uid = await accountId(session)
+    signal.throwIfAborted()
+    if (this.userId && this.userId !== uid) throw new MusicError('qqLogin')
+    this.userId = uid
+    return resolveQQTrack(session, id, signal, uid)
   }
 
   async request(input: MusicRequest): Promise<unknown> {
     try {
       switch (input.action) {
-        case 'profile': return await this.account(false)
-        case 'login': return await this.account(true)
+        case 'profile':
+        case 'login': {
+          const profile = await this.account(input.action === 'login')
+          // A web preview may have a nickname before the numeric ID is available.
+          const id = this.isolated ? await accountId(this.isolated).catch(() => '') : ''
+          if (id !== this.userId) {
+            this.songs.clear()
+            this.playlists.clear()
+            this.previewList = undefined
+            this.userId = id
+          }
+          return profile
+        }
         case 'logout':
           this.dispose()
           await session.fromPartition(partition).clearStorageData()
           return
-        case 'browse': return await this.browse(input.collection, text(input.playlistId), input.offset)
+        case 'browse': return await this.browse(input.collection, text(input.collection === 'search' ? input.query : input.playlistId), input.offset)
         case 'details': {
           const session = this.library(input.id)
           this.detailRequest?.abort()
@@ -210,7 +229,7 @@ export class QQWeb implements MusicProvider {
       let avatarSeen = 0
       while (!win.isDestroyed()) {
         const profile = await page<MusicProfile | null>(win, profileUI).catch(() => null)
-        if (profile?.nickname) return { nickname: text(profile.nickname), avatar: image(profile.avatar) }
+        if (profile?.nickname) return { nickname: text(profile.nickname), avatar: image(profile.avatar), badgeUrl: image(profile.badgeUrl) }
         if (profile?.avatar) {
           if (reloadAfterLogin) {
             reloadAfterLogin = false
@@ -232,7 +251,7 @@ export class QQWeb implements MusicProvider {
   }
 
   private async browse(collection: MusicCollection, query: string, offset = 0): Promise<MusicPageResult> {
-    if (!this.isolated || !Number.isSafeInteger(offset) || offset < 0 || collection === 'daily') throw new MusicError('qqLibrary')
+    if (!this.isolated || !Number.isSafeInteger(offset) || offset < 0) throw new MusicError('qqLibrary')
     if (collection === 'tracks' && (!playlistId.test(query) || !this.playlists.has(query))) throw new MusicError('qqLibrary')
     this.browseTask?.abort()
     this.browseWindow?.destroy()
@@ -241,15 +260,18 @@ export class QQWeb implements MusicProvider {
     this.previewList = undefined
     const task = this.browseTask = new AbortController()
     try {
-      const result = await qqLibraryPage(this.isolated, collection, query, offset, task.signal)
+      const result = collection === 'search'
+        ? await qqSearch(this.isolated, query, offset, task.signal)
+        : await qqLibraryPage(this.isolated, collection, query, offset, task.signal)
       task.signal.throwIfAborted()
       for (const item of result.entries) {
         if (item.kind === 'playlist') this.playlists.add(item.id)
-        else if (item.playable) this.known.add(item.id)
+        else if (item.playable) this.songs.set(item.id, item)
       }
       return result
     } catch (error) {
       if (task.signal.aborted || error instanceof MusicError && error.issue === 'qqLogin') throw error
+      if (collection === 'search') throw new MusicError('searchFailed')
       // The HTML view is only useful as an initial preview. Never append page one on failure.
       if (offset > 0) throw new MusicError('qqLibrary')
       const items = await this.preview(collection, query)
@@ -283,12 +305,15 @@ export class QQWeb implements MusicProvider {
           if (!(lists ? playlistId : songId).test(item.id) || !text(item.title)) continue
           const playable = !lists && item.playable !== false
           if (lists) this.playlists.add(item.id)
-          else if (playable) this.known.add(item.id)
           entries.push({ platform: 'qq', id: item.id, kind: lists ? 'playlist' : 'song',
             title: text(item.title), artist: text(item.artist), album: text(item.album),
-            seconds: Number(item.seconds) || 0, cover: image(item.cover), playable })
+            seconds: Number(item.seconds) || 0, cover: image(item.cover), playable,
+            access: item.access === 'vip' ? 'vip' : undefined })
         }
-        if (entries.length) return entries
+        if (entries.length) {
+          for (const item of entries) if (item.playable) this.songs.set(item.id, item)
+          return entries
+        }
         if (attempt >= 4) {
           const status = await page<string>(win, `
             if (document.querySelector('.mod_profile_unlogin')) return 'login'
@@ -318,7 +343,8 @@ export class QQWeb implements MusicProvider {
     this.browseWindow = undefined
     this.loginWindow = undefined
     for (const win of this.windows) if (!win.isDestroyed()) win.destroy()
-    this.known.clear()
+    this.userId = ''
+    this.songs.clear()
     this.playlists.clear()
   }
 }

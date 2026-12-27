@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react'
+import { musicBrowsers } from './onlineMusicBrowser'
 import { I } from '../../shared/channels'
 import type { PlayPlan } from '../../shared/types'
 import type { MusicEntry, MusicIssue, MusicProfile, MusicPlatform, MusicRequest, MusicResponse } from '../../shared/onlineMusic'
@@ -17,7 +18,7 @@ export async function musicRequest<T>(request: MusicRequest, platform: MusicPlat
 
 // The page unmounts on every visit to the player. Share one account lookup
 // across routes, without persisting account details or credentials to disk.
-type Account = { profile?: MusicProfile; issue?: MusicIssue; loading?: boolean }
+type Account = { profile?: MusicProfile; historyRevision?: number; issue?: MusicIssue; loading?: boolean }
 const accounts: Record<MusicPlatform, Account> = { netease: {}, qq: {} }
 const subscribers = new Set<() => void>()
 function subscribe(listener: () => void) {
@@ -25,18 +26,30 @@ function subscribe(listener: () => void) {
   return () => { subscribers.delete(listener) }
 }
 function updateAccount(platform: MusicPlatform, next: Account) {
+  if (accounts[platform].profile && !next.profile) musicBrowsers[platform].reset()
   accounts[platform] = next
   subscribers.forEach(listener => listener())
 }
+export async function recordOnlinePlay(platform: MusicPlatform, id: string, playerId: string) {
+  try {
+    const historyCount = await musicRequest<number>({ action: 'played', id, playerId }, platform)
+    const account = accounts[platform]
+    if (account.profile && !account.loading) {
+      updateAccount(platform, { ...account, profile: { ...account.profile, historyCount },
+        historyRevision: (account.historyRevision ?? 0) + 1 })
+    }
+  } catch { /* A superseded player or a history write failure must not interrupt audio. */ }
+}
+
 export async function refreshAccount(platform: MusicPlatform, login = false) {
-  const pending = { profile: accounts[platform].profile, loading: true }
+  const pending = { profile: accounts[platform].profile, historyRevision: accounts[platform].historyRevision, loading: true }
   updateAccount(platform, pending)
   try {
     const profile = await musicRequest<MusicProfile>({ action: login ? 'login' : 'profile' }, platform)
-    if (accounts[platform] === pending) updateAccount(platform, { profile })
+    if (accounts[platform] === pending) updateAccount(platform, { profile, historyRevision: (pending.historyRevision ?? 0) + 1 })
   } catch (error) {
     const issue = issueOf(error)
-    if (accounts[platform] === pending) updateAccount(platform, { issue, profile: issue === 'login' ? undefined : pending.profile })
+    if (accounts[platform] === pending) updateAccount(platform, { issue, historyRevision: pending.historyRevision, profile: issue === 'login' ? undefined : pending.profile })
   }
 }
 export function useMusicAccount(platform: MusicPlatform) {
@@ -53,6 +66,7 @@ export async function logoutMusic(platform: MusicPlatform) {
 }
 
 const errors: Record<MusicIssue, [string, string]> = {
+  searchFailed: ['音乐搜索失败，请稍后重试。', 'Search failed. Please try again.'],
   qqConnectionClosed: ['连接 QQ 音乐时连接被关闭，重试后仍未恢复。请检查网络、代理或安全软件。', 'The connection to QQ Music closed again after retrying. Check your network, proxy or security software.'],
   qqLibrary: ['QQ 音乐列表加载失败，请重试或检查登录状态。', 'Could not load the QQ Music list. Retry or check your sign-in status.'],
   qqWeb: ['QQ 音乐网页连接失败，请检查网络或重新登录。', 'Unable to connect to QQ Music. Check your connection or sign in again.'],
@@ -72,6 +86,12 @@ export function issueOf(error: unknown): MusicIssue {
   return error instanceof Error && Object.hasOwn(errors, error.message) ? error.message as MusicIssue : 'failed'
 }
 export const musicError = (issue: MusicIssue, zh: boolean) => errors[issue][zh ? 0 : 1]
+export function musicAccessLabel(access: MusicEntry['access'], zh: boolean) {
+  if (access === 'vipQuality') return zh ? 'VIP 音质' : 'VIP audio'
+  if (access === 'paid') return zh ? '付费' : 'Paid'
+  return access === 'vip' ? 'VIP' : ''
+}
+
 export function onlinePlaybackError(message: string | null, zh: boolean) {
   if (!message || !Object.hasOwn(errors, message)) return null
   return musicError(message as MusicIssue, zh)

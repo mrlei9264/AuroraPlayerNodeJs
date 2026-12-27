@@ -12,7 +12,7 @@ const label = (v: unknown) => typeof v === 'string' ? v.trim().slice(0, 240) : '
 
 // Only use the numeric account identifier. Session credentials are managed by
 // Chromium and are never copied into the player, renderer, logs or media URLs.
-async function accountId(session: Session) {
+export async function accountId(session: Session) {
   const value = async (name: string) => (await session.cookies.get({ url: origin, name }))[0]?.value
   const names = await value('login_type') === '2' ? ['wxuin', 'uin', 'p_uin'] : ['uin', 'qqmusic_uin', 'wxuin', 'p_uin']
   for (const name of names) {
@@ -43,8 +43,7 @@ async function request(session: Session, fields: RecordValue, signal: AbortSigna
 
 // Use only the requested track's playable path returned for this account.
 // Do not construct filenames, probe alternate qualities or follow other sources.
-export async function resolveQQTrack(session: Session, id: string, signal: AbortSignal) {
-  const uin = await accountId(session)
+export async function resolveQQTrack(session: Session, id: string, signal: AbortSignal, uin: string) {
   const response = await request(session, {
     comm: { uin, format: 'json', ct: 24, cv: 0 },
     req_0: {
@@ -91,6 +90,7 @@ export async function qqDetails(session: Session, id: string, signal: AbortSigna
   const albumId = label(album.mid)
   const result: MusicDetails = {}
   if (!info.mid || info.mid === id) {
+    result.access = songAccess(info)
     result.title = label(info.title) || label(info.name)
     result.artist = Array.isArray(info.singer) ? info.singer.map(s => label(object(s).name)).filter(Boolean).join(' / ') : ''
     result.album = label(album.name) || label(album.title)
@@ -100,6 +100,13 @@ export async function qqDetails(session: Session, id: string, signal: AbortSigna
   const lyric = object(response.lyric)
   if (lyric.code === 0) result.lyrics = lyrics(object(lyric.data).lyric)
   return result
+}
+
+function songAccess(song: RecordValue): MusicEntry['access'] {
+  const pay = object(song.pay)
+  if (Number(song.is_vip) === 1) return 'vip'
+  if (Number(pay.pay_play ?? pay.payplay) !== 1) return undefined
+  return Number(pay.pay_month ?? pay.paymonth) === 1 ? 'vip' : 'paid'
 }
 
 function songEntry(value: unknown): MusicEntry | undefined {
@@ -116,8 +123,30 @@ function songEntry(value: unknown): MusicEntry | undefined {
     platform: 'qq', kind: 'song', id, title, artist: artists.join(' / ') || label(song.singername),
     album: label(album.name ?? album.title ?? song.albumname), seconds: Number(song.interval) || 0,
     cover: /^[a-zA-Z0-9]{6,32}$/.test(mid) ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + mid + '.jpg' : '',
-    playable: song.playable !== false
+    access: songAccess(song), playable: song.playable !== false
   }
+}
+
+export async function qqSearch(session: Session, query: string, offset: number, signal: AbortSignal): Promise<MusicPageResult> {
+  const result = await request(session, {
+    comm: { ct: 19, cv: 0, format: 'json' },
+    req_0: {
+      module: 'music.search.SearchCgiService', method: 'DoSearchForQQMusicDesktop',
+      param: { query, search_type: 0, page_num: Math.floor(offset / pageSize) + 1, num_per_page: pageSize }
+    }
+  }, signal)
+  const block = object(result.req_0)
+  const data = object(block.data)
+  const song = object(object(data.body).song)
+  const count = Number(song.sum ?? object(data.meta).sum)
+  if (block.code !== 0 || (!Array.isArray(song.list) && count !== 0)) throw new MusicError('searchFailed')
+  const raw = Array.isArray(song.list) ? song.list.slice(0, pageSize) : []
+  const entries = raw.map(songEntry).filter((entry): entry is MusicEntry => !!entry)
+  if (raw.length && !entries.length) throw new MusicError('searchFailed')
+  const total = Number.isSafeInteger(count) && count >= 0 ? count : undefined
+  const next = offset + pageSize
+  const more = raw.length > 0 && (total == null ? raw.length === pageSize : next < total)
+  return { entries, total, nextOffset: more ? next : undefined }
 }
 
 function playlistEntry(value: unknown): MusicEntry | undefined {

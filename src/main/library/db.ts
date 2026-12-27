@@ -41,6 +41,15 @@ function migrate(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_media_is_audio ON media(is_audio);
     CREATE INDEX IF NOT EXISTS idx_media_favorite ON media(favorite);
     CREATE INDEX IF NOT EXISTS idx_media_source ON media(source_id);
+    CREATE TABLE IF NOT EXISTS online_music_history (
+      platform TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      song_id TEXT NOT NULL,
+      played_at INTEGER NOT NULL,
+      song_json TEXT NOT NULL,
+      PRIMARY KEY (platform, account_id, song_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_online_music_recent ON online_music_history(platform, account_id, played_at DESC);
     CREATE TABLE IF NOT EXISTS queue (
       position INTEGER PRIMARY KEY,
       media_id INTEGER NOT NULL

@@ -2,7 +2,7 @@ import { BrowserWindow, session, type Session } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseLrc } from '../media/lyrics'
 import { MUSIC_PAGE_SIZE as pageSize, type MusicCollection, type MusicDetails, type MusicEntry, type MusicPageResult, type MusicProfile, type MusicRequest } from '../../shared/onlineMusic'
-import { MusicError, pageOf, type MusicProvider } from './provider'
+import { MusicError, type MusicProvider } from './provider'
 
 const origin = 'https://music.163.com/'
 const partition = 'persist:aurora-netease'
@@ -23,10 +23,12 @@ function mediaUrl(value: unknown) {
 
 function track(row: Row, privilege = object(row.privilege)): MusicEntry {
   const album = object(row.al ?? row.album)
+  const fee = Number(row.fee ?? privilege.fee)
   return {
     platform: 'netease', kind: 'song', id: numberId(row.id), title: label(row.name),
     artist: rows(row.ar ?? row.artists).map(item => label(item.name)).filter(Boolean).join(' / '),
     cover: mediaUrl(album.picUrl), album: label(album.name), seconds: Number(row.dt ?? row.duration) / 1000 || 0,
+    access: fee === 1 ? 'vip' : fee === 8 ? 'vipQuality' : fee === 4 ? 'paid' : undefined,
     playable: !(Number(privilege.st) < 0 || row.noCopyrightRcmd || row.status === -1)
   }
 }
@@ -39,10 +41,10 @@ export class NeteaseWeb implements MusicProvider {
   private detailTask?: AbortController
   private uid = ''
   private playlists = new Set<string>()
-  private daily?: MusicEntry[]
   private previousLists?: { offset: number; ids: string }
   private trackIndex?: { key: string; ids: string[]; total: number }
-  private songs = new Map<string, MusicEntry>()
+  readonly songs = new Map<string, MusicEntry>()
+  get userId() { return this.uid }
 
   constructor(private owner: () => BrowserWindow | null) {}
 
@@ -86,7 +88,7 @@ export class NeteaseWeb implements MusicProvider {
       this.resetLibrary()
       this.uid = uid
     }
-    return { nickname: label(user.nickname) || uid, avatar: mediaUrl(user.avatarUrl) }
+    return { nickname: label(user.nickname) || uid, avatar: mediaUrl(user.avatarUrl), vip: Number(user.vipType) > 0 }
   }
 
   private async login() {
@@ -140,7 +142,6 @@ export class NeteaseWeb implements MusicProvider {
   private resetLibrary() {
     this.browseTask?.abort()
     this.detailTask?.abort()
-    this.daily = undefined
     this.previousLists = undefined
     this.trackIndex = undefined
     this.playlists.clear()
@@ -232,20 +233,30 @@ export class NeteaseWeb implements MusicProvider {
     }
   }
 
-  private async browse(collection: MusicCollection, playlistId = '', offset = 0): Promise<MusicPageResult> {
-    if (!this.uid) throw new MusicError('login')
+  private async search(query: string, offset: number, signal: AbortSignal): Promise<MusicPageResult> {
+    const data = await this.api('cloudsearch/pc', {
+      s: query, type: '1', offset: String(offset), limit: String(pageSize), total: 'true'
+    }, signal)
+    const result = object(data.result)
+    const count = Number(result.songCount)
+    if (!Array.isArray(result.songs) && count !== 0) throw new MusicError('searchFailed')
+    const raw = rows(result.songs).slice(0, pageSize)
+    const privileges = new Map(rows(result.privileges).map(row => [numberId(row.id), row]))
+    const entries = raw.map(row => track(row, privileges.get(numberId(row.id)))).filter(item => item.id && item.title)
+    const total = Number.isSafeInteger(count) && count >= 0 ? count : undefined
+    const next = offset + raw.length
+    const more = raw.length > 0 && (total == null ? raw.length === pageSize : next < total)
+    return { entries, total, nextOffset: more ? next : undefined }
+  }
+
+  private async browse(collection: MusicCollection, playlistId = '', offset = 0, query = ''): Promise<MusicPageResult> {
+    if (!this.uid && collection !== 'search') throw new MusicError('login')
     if (!Number.isSafeInteger(offset) || offset < 0) throw new MusicError('unavailable')
     this.browseTask?.abort()
     const { signal } = this.browseTask = new AbortController()
     let page: MusicPageResult
-    if (collection === 'daily') {
-      if (!offset || !this.daily) {
-        const data = await this.api('v3/discovery/recommend/songs', {}, signal)
-        const daily = object(data.data).dailySongs
-        if (!Array.isArray(daily)) throw new MusicError('response')
-        this.daily = rows(daily).map(row => track(row)).filter(song => song.id && song.title)
-      }
-      page = pageOf(this.daily, offset)
+    if (collection === 'search') {
+      page = await this.search(query, offset, signal)
     } else if (collection === 'created' || collection === 'collected') {
       return this.playlistPage(collection, offset, signal)
     } else {
@@ -289,7 +300,7 @@ export class NeteaseWeb implements MusicProvider {
       case 'logout':
         this.dispose()
         return this.web.clearStorageData()
-      case 'browse': return this.browse(input.collection, input.playlistId, input.offset)
+      case 'browse': return this.browse(input.collection, input.playlistId, input.offset, input.query)
       case 'details': return this.details(input.id)
       default: throw new MusicError('unavailable')
     }

@@ -2,7 +2,7 @@ import type { MpvVideoElement, MpvVideoState } from 'electron-mpv-video/renderer
 import { E, I } from '../../shared/channels'
 import { LIVE_BANDS_HZ, type LiveSpectrum } from '../../shared/audioSpectrum'
 import { isMusicPlatform } from '../../shared/onlineMusic'
-import { musicRequest } from './onlineMusic'
+import { musicRequest, recordOnlinePlay } from './onlineMusic'
 import type { Chapter, MediaTrackCatalog, PlayPlan, SessionState, TrackInfo } from '../../shared/types'
 import { PcmSpectrum } from '../audio/pcmSpectrum'
 import { AudioVisualizerDynamics, type VisualizerAudioFrame } from '../audio/spectrum'
@@ -71,6 +71,7 @@ export class PlayerEngine {
   private audioEvents: AbortController | null = null
   private frequencyData = new Float32Array(1024)
   private loadEpoch = 0
+  private recordedOnlinePlay = false
   private trackEpoch = 0
   private loadTimeout = 0
   private knownDuration = 0
@@ -277,6 +278,7 @@ export class PlayerEngine {
     this.stopBackends('replace')
     this.mpvAudio = false
     this.plan = plan
+    this.recordedOnlinePlay = false
     this.volume = normalizeVolume(volume)
     this.muted = muted
     this.speed = normalizeSpeed(speed)
@@ -548,6 +550,11 @@ export class PlayerEngine {
     }
     if (this.ended) return
     this.updateMpvPosition(state.time)
+    if (this.plan?.onlineId && !this.recordedOnlinePlay && this.session.loaded && this.session.phase === 'playing' &&
+        !this.session.seeking && state.time > 0 && isMusicPlatform(this.plan.item?.protocol)) {
+      this.recordedOnlinePlay = true
+      void recordOnlinePlay(this.plan.item.protocol, this.plan.onlineId, state.playerId)
+    }
     // Only the pause property event acknowledges a play/pause command.
     if (state.fps > 0) this.ev.onFps?.(state.fps)
     this.updateBufferedSeconds()

@@ -17,7 +17,7 @@ import { NetworkMediaLoader } from './networkMediaLoader'
 import { AudioLyrics } from '../audio/lyrics'
 import { fontFamilyStack } from '../core/appearance'
 import { playbackErrorKey } from '../core/i18n'
-import { onlinePlaybackError } from '../core/onlineMusic'
+import { musicAccessLabel, onlinePlaybackError } from '../core/onlineMusic'
 import {
   activeAudioTitleGlyphIndex,
   audioTitleScaleTargets,
@@ -31,11 +31,11 @@ const visualizerOrigin = /^https?:/.test(visualizerUrl) ? new URL(visualizerUrl)
 
 export function MusicPlayerPage() {
   const {
-    t, session, preparingPlayback, library, lyrics, theme, settings, engine,
+    t, session, preparingPlayback, library, lyrics, theme, settings, engine, onlineQueue,
     togglePlayPause, playPrevious, playNext, setVolume, toggleMute, seek,
     setRepeat, setShuffle, loadLyrics, leavePlayer, retryPlayback, beginSeek, commitSeek,
     windowMinimize, windowMaximizeToggle, windowClose, win
-  } = useRuntime('t', 'session', 'preparingPlayback', 'library', 'lyrics', 'theme', 'settings', 'engine', 'togglePlayPause', 'playPrevious', 'playNext', 'setVolume', 'toggleMute', 'seek', 'setRepeat', 'setShuffle', 'loadLyrics', 'leavePlayer', 'retryPlayback', 'beginSeek', 'commitSeek', 'windowMinimize', 'windowMaximizeToggle', 'windowClose', 'win')
+  } = useRuntime('t', 'session', 'preparingPlayback', 'onlineQueue', 'library', 'lyrics', 'theme', 'settings', 'engine', 'togglePlayPause', 'playPrevious', 'playNext', 'setVolume', 'toggleMute', 'seek', 'setRepeat', 'setShuffle', 'loadLyrics', 'leavePlayer', 'retryPlayback', 'beginSeek', 'commitSeek', 'windowMinimize', 'windowMaximizeToggle', 'windowClose', 'win')
   const reducedMotion = useSystemReducedMotion() || settings.reducedMotion
   const quality = useVisualQuality()
   const [visible, setVisible] = useState(() => !document.hidden)
@@ -165,11 +165,13 @@ export function MusicPlayerPage() {
     return () => window.clearTimeout(retry)
   }, [visualizerReady, visualizerPalette, quality])
 
+  const access = useMemo(() => musicAccessLabel(onlineQueue.find(row => row.mediaId === item?.id)?.access,
+    settings.language === 'zh'), [onlineQueue, item?.id, settings.language])
   const technical = useMemo(
     () => isMusicPlatform(item?.protocol)
-      ? [item?.sourceName, item?.album].filter((value): value is string => !!value)
+      ? [item?.sourceName, access, item?.album].filter((value): value is string => !!value)
       : technicalLabels(item?.fileName ?? '', item?.fileSize ?? 0, duration, audioFeatures),
-    [audioFeatures, duration, item?.fileName, item?.fileSize, item?.protocol, item?.sourceName, item?.album]
+    [access, audioFeatures, duration, item?.fileName, item?.fileSize, item?.protocol, item?.sourceName, item?.album]
   )
   const titleColors = useMemo(
     () => ({ outline: theme.colors.accent, head: theme.colors.accentEnd, base: theme.colors.fg0 }),

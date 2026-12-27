@@ -633,7 +633,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
               ...song, title: data.title || data.lyrics?.title || song.title,
               artist: data.artist || song.artist || data.lyrics?.artist || '',
               album: data.album || song.album || data.lyrics?.album || '',
-              cover: data.cover || song.cover, seconds: data.seconds || song.seconds
+              cover: data.cover || song.cover, seconds: data.seconds || song.seconds, access: data.access ?? song.access
             }
             onlineQueue.current = onlineQueue.current.map(row => row.mediaId === entry.mediaId ? entry : row)
             engine.updateOnlineItem(onlinePlan(entry).item)

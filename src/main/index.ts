@@ -408,7 +408,7 @@ async function bootstrap(): Promise<void> {
     (item) => downloads.completedFile(item.sourceId, item.remotePath), broadcast, () => settingsStore.get('previewLimitMB')).init()
 
   registerWindowIpc()
-  stopOnlineMusic = registerOnlineMusic(() => mainWindow, mpvMain)
+  stopOnlineMusic = registerOnlineMusic(() => mainWindow, mpvMain, db)
 
   hudEnabled = settingsStore.get('performanceHudEnabled')
   perfMonitor.setEnabled(hudEnabled)
