@@ -35,6 +35,7 @@ import { PlaybackIpc, makePlannerDeps, setBackgroundsDir } from './ipc'
 import { makeAppIcon } from './util'
 import { LocalMediaServer } from './media/localMediaServer'
 import { AudioSpectrumService } from './media/audioSpectrum'
+import { registerOnlineMusic } from './onlineMusic/service'
 import { VideoPreviewService } from './media/videoPreviews'
 import type { AppSettingsData } from './system/settings-types'
 import { initializeAppDataPaths, type AppDataPaths } from './system/dataPaths'
@@ -45,6 +46,7 @@ import electronMpvPackage from 'electron-mpv-video/package.json'
 
 let mainWindow: BrowserWindow | null = null
 let mpvMain: MpvMain | null = null
+let stopOnlineMusic: ReturnType<typeof registerOnlineMusic>
 let mediaServer: LocalMediaServer
 let isQuitting = false
 let quitCleanupComplete = false
@@ -124,6 +126,10 @@ function createWindow(): void {
 
   bridge.attachWindow(mainWindow)
   mpvMain?.attachWindow(mainWindow)
+  const releaseOnlineMusic = () => { void stopOnlineMusic() }
+  mainWindow.webContents.on('did-navigate', releaseOnlineMusic)
+  mainWindow.webContents.on('render-process-gone', releaseOnlineMusic)
+  mainWindow.once('closed', releaseOnlineMusic)
 
   mainWindow.on('ready-to-show', () => {
     mainWindow?.show()
@@ -402,6 +408,7 @@ async function bootstrap(): Promise<void> {
     (item) => downloads.completedFile(item.sourceId, item.remotePath), broadcast, () => settingsStore.get('previewLimitMB')).init()
 
   registerWindowIpc()
+  stopOnlineMusic = registerOnlineMusic(() => mainWindow, mpvMain)
 
   hudEnabled = settingsStore.get('performanceHudEnabled')
   perfMonitor.setEnabled(hudEnabled)
@@ -437,6 +444,7 @@ async function bootstrap(): Promise<void> {
     quitCleanupPromise = (async () => {
       try {
         if (mainWindow) await playbackIpc?.flushPlaybackBeforeClose(mainWindow)
+        await stopOnlineMusic(true)
         probe?.dispose()
         downloads?.shutdown()
         audioSpectrum?.dispose()

@@ -1,10 +1,12 @@
 # Windows x64 开发环境
 
-本文用于从源码安装或重新编译。使用已打包的应用不需要 Node.js、编译工具或单独安装 libmpv。
+本文用于从源码安装或重新编译。使用已打包的应用无需编译工具或单独安装 libmpv。
 
 ## 1. 准备工具和 SDK
 
 需要 Node.js 20+、npm、Python 3，以及 Visual Studio 2022/2026 或 Build Tools。Visual Studio 中需安装“使用 C++ 的桌面开发”、MSVC x64/x86 工具集和 Windows 10/11 SDK。
+
+网易云音乐和 QQ 音乐共用 Aurora 内置的 libmpv 会话，无需额外的播放服务。
 
 准备同一套 Windows x64 libmpv SDK。本文按当前打包配置使用 `libmpv-2.dll`，目录默认如下：
 

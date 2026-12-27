@@ -49,6 +49,7 @@ export function WindowChrome() {
 const NAV_SECTIONS: { section: Section; icon: IconName; key: string }[] = [
   { section: 'home', icon: 'home', key: 'home' },
   { section: 'library', icon: 'library', key: 'library' },
+  { section: 'onlineMusic', icon: 'music', key: 'onlineMusic' },
   { section: 'remote', icon: 'cast', key: 'remote' },
   { section: 'settings', icon: 'settings', key: 'settings' },
 ]

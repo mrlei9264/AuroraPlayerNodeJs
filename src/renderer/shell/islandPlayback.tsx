@@ -1,3 +1,4 @@
+import { isMusicPlatform } from '../../shared/onlineMusic'
 import React, { useEffect, useId, useMemo, useRef } from 'react'
 import { displayMediaTitle, formatTime } from '../../shared/types'
 import { FilledIcon, Icon } from '../core/icons'
@@ -13,13 +14,19 @@ function IslandWave({ audioPlayer }: { audioPlayer: boolean }) {
   const quality = useVisualQuality()
   const reducedMotion = useSystemReducedMotion() || settings?.reducedMotion
   const bars = useRef<HTMLSpanElement>(null)
-  // Reuse the player's spectrum only while its visualization is enabled.
-  // Browsing the library should not start a separate PCM decoder for an icon.
+  // Keep the existing playing animation until real levels arrive. A live
+  // subscription alone does not mean the decoder has delivered a frame.
   const live = audioPlayer && quality !== 'saver' && !reducedMotion
   useEffect(() => {
     if (!live || !bars.current) return
-    const columns = Array.from(bars.current.querySelectorAll('i'))
-    return engine.onVisualizerFrame(({ samples, pulse }) => {
+    const signal = bars.current
+    const columns = Array.from(signal.querySelectorAll('i'))
+    let stale = 0
+    const unsubscribe = engine.onVisualizerFrame(({ samples, pulse }) => {
+      if (signal.dataset.live !== 'true' && !samples.some(value => value > 0)) return
+      signal.dataset.live = 'true'
+      window.clearTimeout(stale)
+      stale = window.setTimeout(() => { signal.dataset.live = 'false' }, 750)
       const width = samples.length / columns.length
       columns.forEach((column, index) => {
         const start = Math.round(index * width)
@@ -30,9 +37,14 @@ function IslandWave({ audioPlayer }: { audioPlayer: boolean }) {
         column.style.setProperty('--bar-scale', String(Math.min(1, 0.12 + level * 1.1 + pulse * 0.18)))
       })
     })
+    return () => {
+      unsubscribe()
+      window.clearTimeout(stale)
+      signal.dataset.live = 'false'
+    }
   }, [engine, live])
 
-  return <span ref={bars} className="island-wave" data-live={live}><i /><i /><i /><i /><i /></span>
+  return <span ref={bars} className="island-wave" data-live="false"><i /><i /><i /><i /><i /></span>
 }
 
 function IslandTimeline({ duration, position }: { duration: number; position: number }) {
@@ -74,8 +86,9 @@ export function IslandPlayback({ expanded, onToggle, children }: React.PropsWith
   } = useRuntime('t', 'settings', 'session', 'library', 'preparingPlayback', 'nav', 'navigate', 'engine', 'seek',
     'togglePlayPause', 'playPrevious', 'playNext', 'retryPlayback')
   const controlsId = useId()
-  const item = useMemo(() => preparingPlayback ? undefined : library.find(entry => entry.id === session.mediaId),
-    [library, preparingPlayback, session.mediaId])
+  const currentItem = engine.currentItem
+  const item = useMemo(() => preparingPlayback ? undefined : isMusicPlatform(currentItem?.protocol) ? currentItem : library.find(entry => entry.id === session.mediaId),
+    [currentItem, library, preparingPlayback, session.mediaId])
   const audio = (preparingPlayback?.kind ?? session.kind) === 'audio'
   const title = useMemo(() => preparingPlayback?.title || (item && displayMediaTitle(item.title, item.fileName)) || t('unknown'),
     [preparingPlayback, item, t])
@@ -109,7 +122,7 @@ export function IslandPlayback({ expanded, onToggle, children }: React.PropsWith
           <span className="island-cover">
             <Icon name={audio ? 'music' : 'video'} size={expanded ? 23 : 15} />
             {artwork && <img key={artwork} src={artwork} alt="" draggable={false} crossOrigin="anonymous"
-              onLoad={tint.onLoad} onError={event => { event.currentTarget.hidden = true }} />}
+              referrerPolicy="no-referrer" onLoad={tint.onLoad} onError={tint.onError} />}
           </span>
           <span className="island-meta">
             <strong className="ellipsis">{title}</strong>
@@ -119,7 +132,7 @@ export function IslandPlayback({ expanded, onToggle, children }: React.PropsWith
             {failed ? <Icon name="alert" /> : busy ? <Icon name="refresh" className="island-spinner" />
               : session.paused ? <FilledIcon name="pause" size={17} />
               : session.muted || !session.volume ? <Icon name="volumeMute" size={17} />
-              : <IslandWave audioPlayer={audio && nav.section === 'player'} />}
+              : <IslandWave audioPlayer={audio && (nav.section === 'player' || isMusicPlatform(item?.protocol))} />}
           </span>
           {expanded && <Icon name="chevronUp" size={16} />}
         </button>

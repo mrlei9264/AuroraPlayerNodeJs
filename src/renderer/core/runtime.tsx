@@ -1,3 +1,4 @@
+import { isMusicPlatform } from '../../shared/onlineMusic'
 import { captureVideoCover } from './captureVideoCover'
 import { createSelectorStore } from './selectorStore'
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -29,6 +30,8 @@ import type {
 import { classifyFile, displayMediaTitle, isNetworkBlurayMedia } from '../../shared/types'
 import type { AppSettingsData } from '../../main/system/settings-types'
 import { initMediaBase, PlayerEngine } from './player'
+import type { MusicDetails, MusicEntry, MusicPlatform } from '../../shared/onlineMusic'
+import { logoutMusic, musicRequest, onlinePlan, onlinePlaybackError, type OnlineEntry } from './onlineMusic'
 import { makeT, playbackErrorKey, type TKey } from './i18n'
 import { buildTheme, injectThemeVars } from './theme'
 
@@ -174,6 +177,10 @@ interface RuntimeApi {
   openCtxMenu: (x: number, y: number, items: CtxMenuItem[]) => void
   closeCtxMenu: () => void
   closeDialog: (v: boolean | string | null) => void
+  onlineQueue: OnlineEntry[]
+  activeOnlineMediaId: number | null
+  playOnline: (songs: MusicEntry[], index: number) => Promise<void>
+  logoutOnline: (platform: MusicPlatform) => Promise<void>
   play: (mediaIds: number[], index: number) => Promise<void>
   preparingPlayback: PlaybackPreparation | null
   playerScreenShown: (preparation: PlaybackPreparation) => void
@@ -333,6 +340,8 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   const indexRef = useRef(mediaIndex)
   indexRef.current = mediaIndex
   const libraryRef = useRef(library)
+  const onlineQueue = useRef<OnlineEntry[]>([])
+  const nextSongId = useRef(-1)
   const lastPlayListRef = useRef<number[]>([])
   const volumeRef = useRef(session.volume)
   const volumePersistTimerRef = useRef(0)
@@ -548,14 +557,16 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       target: PlayRequest | (() => Promise<PlayRequest | null>),
       navigateToPlayer = true,
       preview?: PlaybackPreparation,
-      errorKey?: TKey
+      errorKey?: TKey,
+      songs = onlineQueue.current
     ): Promise<void> => {
       cancelPlayRequest()
       const previous = navRef.current
       const openingPlayer = navigateToPlayer && previous.section !== 'player'
-      const item = typeof target === 'function'
-        ? undefined
-        : indexRef.current.get(target.mediaIds[target.index])
+      const targetId = typeof target === 'function' ? undefined : target.mediaIds[target.index]
+      const song = targetId != null && targetId < 0 ? songs.find(entry => entry.mediaId === targetId) : undefined
+      const stream = song && onlinePlan(song)
+      const item = stream?.item ?? (targetId != null ? indexRef.current.get(targetId) : undefined)
       const preparation: PlaybackPreparation | null = navigateToPlayer || previous.section === 'player'
         ? {
             kind: item?.isAudio ? 'audio' : 'video',
@@ -583,7 +594,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
           toast('error', t(errorKey ?? 'playbackMissing'))
           return
         }
-        const plan = await p<PlayPlan>(I.playPlan, request)
+        const plan = stream ?? await p<PlayPlan>(I.playPlan, request)
         if (!isCurrent()) return
         if (!plan.ok) {
           const discUnavailable = plan.result === 'remoteBlurayUnavailable' || plan.result === 'remoteBlurayImageUnavailable'
@@ -591,6 +602,11 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
             : plan.result === 'remoteSourceMissing' ? 'playbackSourceMissing' : 'playbackInvalid'
           toast('error', t(key), discUnavailable ? { title: t('playbackError') } : undefined)
           return
+        }
+        onlineQueue.current = song ? songs : []
+        if (song) {
+          lyricsRequestRef.current++
+          setLyrics(null)
         }
         // A single item is also a queue. Never inherit the previous list.
         lastPlayListRef.current = request.mediaIds.slice()
@@ -600,7 +616,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
           navigate({ section: 'player' })
         }
         if (sessionRef.current.mediaId !== plan.item?.id) engine.persistPlaybackProgress()
-        if (plan.item) {
+        if (plan.item && !song) {
           const item = plan.item
           const startedAt = Date.now()
           setLibrary((items) => items.map((entry) => entry.id === item.id
@@ -608,6 +624,22 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
             : entry))
         }
         engine.load(plan, sessionRef.current.volume, sessionRef.current.muted, sessionRef.current.speed)
+        if (song) {
+          // Enrichment must not delay open or replace a newer song's metadata.
+          const generation = lyricsRequestRef.current
+          void musicRequest<MusicDetails>({ action: 'details', id: song.id }, song.platform).then(data => {
+            if (generation !== lyricsRequestRef.current || engine.currentItem?.id !== song.mediaId) return
+            const entry = {
+              ...song, title: data.title || data.lyrics?.title || song.title,
+              artist: data.artist || song.artist || data.lyrics?.artist || '',
+              album: data.album || song.album || data.lyrics?.album || '',
+              cover: data.cover || song.cover, seconds: data.seconds || song.seconds
+            }
+            onlineQueue.current = onlineQueue.current.map(row => row.mediaId === entry.mediaId ? entry : row)
+            engine.updateOnlineItem(onlinePlan(entry).item)
+            setLyrics(data.lyrics ?? null)
+          }).catch(() => { /* Keep the list metadata when the optional lookup fails. */ })
+        }
         started = true
       } catch (error) {
         if (isCurrent()) toast('error', t(errorKey ?? playbackErrorKey(error instanceof Error ? error.message : String(error))))
@@ -628,6 +660,12 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     },
     [playRequest]
   )
+
+  const playOnline = useCallback(async (entries: MusicEntry[], index: number) => {
+    if (!entries[index]?.playable) return
+    const songs = entries.map(entry => ({ ...entry, mediaId: nextSongId.current-- }))
+    await playRequest({ mediaIds: songs.map(song => song.mediaId), index, action: 'play' }, true, undefined, undefined, songs)
+  }, [playRequest])
 
   const retryPlayback = useCallback(
     async () => {
@@ -650,10 +688,10 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
         const item = libraryMap.get(id)
         return item != null && !item.isImage && item.sourceAvailable
       }
-      let ids = lastPlayListRef.current.filter(usable)
+      let ids = current < 0 ? lastPlayListRef.current : lastPlayListRef.current.filter(usable)
       // Manual skips from a standalone track use its library, while EOF
       // stays within the selected queue (including a one-track repeat).
-      const manualSingle = action !== 'naturalEnd' && lastPlayListRef.current.length === 1
+      const manualSingle = current >= 0 && action !== 'naturalEnd' && lastPlayListRef.current.length === 1
       if (manualSingle || !ids.includes(current)) {
         if (action === 'naturalEnd') return
         const audio = sessionRef.current.kind === 'audio'
@@ -696,6 +734,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
 
   const togglePlayPause = useCallback(() => {
     if (activePlayRequest.current?.preparation) return
+    if (session.mediaId != null && session.mediaId < 0 && !session.loaded) return
     if (!session.loaded || session.mediaId == null) {
       const last = library.find((i) => i.lastPlayedAt > 0)
       if (last) void play([last.id], 0)
@@ -716,6 +755,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
 
   const stopPlayback = useCallback(() => {
     cancelPlayRequest()
+    onlineQueue.current = []
     engine.stop()
     // Returning from a player should also restore the normal window frame.
     // Fullscreen is a window state, so unmounting the player alone cannot clear it.
@@ -724,6 +764,11 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     setLyrics(null)
     if (navRef.current.section === 'player') navigate(playerReturnNavRef.current)
   }, [cancelPlayRequest, engine, navigate])
+
+  const logoutOnline = useCallback(async (platform: MusicPlatform) => {
+    if (onlineQueue.current[0]?.platform === platform) stopPlayback()
+    await logoutMusic(platform)
+  }, [stopPlayback])
 
   const leavePlayer = useCallback(() => {
     if (session.kind !== 'audio' || session.idle || session.mediaId == null) {
@@ -1143,7 +1188,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       ...e.ev,
       onSession: (s) => {
         setSession(s)
-        if (s.mediaId != null) {
+        if (s.mediaId != null && s.mediaId >= 0) {
           const now = Date.now()
           const progress = libraryProgressRef.current
           const mediaChanged = progress.mediaId !== s.mediaId
@@ -1179,7 +1224,8 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       },
       onPlaybackError: (msg) => {
         console.error('[Runtime] playback error', msg)
-        toast('error', t(playbackErrorKey(msg)), { title: t('playbackError') })
+        const detail = isMusicPlatform(e.currentItem?.protocol) ? onlinePlaybackError(msg, settingsRef.current?.language === 'zh') : null
+        toast('error', detail ?? t(playbackErrorKey(msg)), { title: t('playbackError') })
       },
       onLoaded: () => void 0,
       onBuffering: () => void 0
@@ -1280,6 +1326,10 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     closeCtxMenu,
     closeDialog,
     play,
+    playOnline,
+    logoutOnline,
+    onlineQueue: onlineQueue.current,
+    activeOnlineMediaId: session.phase !== 'error' && onlineQueue.current.length ? session.mediaId : null,
     retryPlayback,
     playNext,
     playPrevious,

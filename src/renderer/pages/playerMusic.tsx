@@ -1,3 +1,4 @@
+import { isMusicPlatform } from '../../shared/onlineMusic'
 import { useSystemReducedMotion } from '../core/systemMotion'
 import { useVisualQuality } from '../core/visualQuality'
 import { useArtworkTint } from '../shared/artworkTint'
@@ -16,6 +17,7 @@ import { NetworkMediaLoader } from './networkMediaLoader'
 import { AudioLyrics } from '../audio/lyrics'
 import { fontFamilyStack } from '../core/appearance'
 import { playbackErrorKey } from '../core/i18n'
+import { onlinePlaybackError } from '../core/onlineMusic'
 import {
   activeAudioTitleGlyphIndex,
   audioTitleScaleTargets,
@@ -53,7 +55,7 @@ export function MusicPlayerPage() {
   const [audioFeatures, setAudioFeatures] = useState<MediaAudioFeatures | null>(null)
 
   const preparing = preparingPlayback !== null
-  const item = preparing ? undefined : library.find((candidate) => candidate.id === session.mediaId)
+  const item = preparing ? undefined : isMusicPlatform(engine.currentItem?.protocol) ? engine.currentItem : library.find((candidate) => candidate.id === session.mediaId)
   const artwork = item?.coverPath ? coverUrl(item.coverPath) : null
   const tint = useArtworkTint(artwork)
   const fallbackTitle = displayFileName(item?.fileName)
@@ -67,19 +69,20 @@ export function MusicPlayerPage() {
   const playbackMode = session.repeatMode === 'one' ? 'one' : session.shuffle ? 'shuffle' : 'sequential'
   const playbackModeLabel = t(playbackMode === 'one' ? 'singleRepeat' : playbackMode === 'shuffle' ? 'shufflePlayback' : 'sequentialPlayback')
   const networkMedia = Boolean(item && (item.sourceId !== null || item.protocol !== 'local'))
+  const onlineError = isMusicPlatform(item?.protocol) ? onlinePlaybackError(session.error, settings.language === 'zh') : null
   const buffering = session.phase !== 'error' && (session.buffering || session.phase === 'loading' || session.phase === 'buffering')
   const spectrumActive = !preparing && playing && !buffering && !session.seeking && volume > 0
   const titleFontFamily = useMemo(() => fontFamilyStack(settings.fontFamily), [settings.fontFamily])
 
   useEffect(() => {
-    if (!item) return
+    if (!item || isMusicPlatform(item.protocol)) return
     void loadLyrics(item.id, item.url, networkMedia, item.sourceId, item.remotePath)
   }, [item?.id, item?.remotePath, item?.sourceId, item?.url, loadLyrics, networkMedia])
 
   useEffect(() => {
     let current = true
     setAudioFeatures(null)
-    if (preparing || session.mediaId == null) return () => { current = false }
+    if (preparing || session.mediaId == null || session.mediaId < 0) return () => { current = false }
     void window.aurora.invoke(I.mediaAudioFeatures, session.mediaId)
       .then((value) => { if (current) setAudioFeatures(value as MediaAudioFeatures) })
       .catch(() => { if (current) setAudioFeatures(null) })
@@ -163,8 +166,10 @@ export function MusicPlayerPage() {
   }, [visualizerReady, visualizerPalette, quality])
 
   const technical = useMemo(
-    () => technicalLabels(item?.fileName ?? '', item?.fileSize ?? 0, duration, audioFeatures),
-    [audioFeatures, duration, item?.fileName, item?.fileSize]
+    () => isMusicPlatform(item?.protocol)
+      ? [item?.sourceName, item?.album].filter((value): value is string => !!value)
+      : technicalLabels(item?.fileName ?? '', item?.fileSize ?? 0, duration, audioFeatures),
+    [audioFeatures, duration, item?.fileName, item?.fileSize, item?.protocol, item?.sourceName, item?.album]
   )
   const titleColors = useMemo(
     () => ({ outline: theme.colors.accent, head: theme.colors.accentEnd, base: theme.colors.fg0 }),
@@ -212,7 +217,7 @@ export function MusicPlayerPage() {
 
       <div ref={contentRef} className="prism-audio-canvas" aria-hidden="true">
         <div className="audio-ambient" />
-        {artwork && <img key={artwork} className="prism-audio-cover" crossOrigin="anonymous" onLoad={tint.onLoad} onError={(e) => { e.currentTarget.hidden = true }} src={artwork} alt="" draggable={false} />}
+        {artwork && <img key={artwork} className="prism-audio-cover" crossOrigin="anonymous" referrerPolicy="no-referrer" onLoad={tint.onLoad} onError={tint.onError} src={artwork} alt="" draggable={false} />}
         {showSpectrum && <div className="audio-visualizer-shell">
           <iframe ref={visualizerRef} className={visualizerReady ? 'ready' : ''} src={visualizerUrl} title="Audio spectrum visualization" tabIndex={-1} sandbox="allow-scripts allow-same-origin" />
           <div className="audio-visualizer-scrim" />
@@ -220,15 +225,15 @@ export function MusicPlayerPage() {
       </div>
 
       {(preparing || (networkMedia && buffering)) && (
-        <NetworkMediaLoader label={t(preparingPlayback?.label ?? 'loadingNetworkMedia')} bytesPerSecond={session.networkSpeed ?? 0} showSpeed={!preparing} />
+        <NetworkMediaLoader label={t(preparingPlayback?.label ?? 'loadingNetworkMedia')} bytesPerSecond={session.networkSpeed ?? 0} showSpeed={!preparing && !isMusicPlatform(item?.protocol)} />
       )}
 
       {!preparing && session.phase === 'error' && (
         <div className="vp-error audio-playback-error" role="alert">
           <Icon name="alert" size={36} />
           <div className="vp-error-title">{t('playbackError')}</div>
-          <div className="vp-error-message">{t(playbackErrorKey(session.error))}</div>
-          {session.error && session.error !== 'Playback error' && (
+          <div className="vp-error-message">{onlineError ?? t(playbackErrorKey(session.error))}</div>
+          {!onlineError && session.error && session.error !== 'Playback error' && (
             <div className="vp-error-detail">{session.error}</div>
           )}
           <button type="button" onClick={() => void retryPlayback()}>{t('retry')}</button>
@@ -248,9 +253,9 @@ export function MusicPlayerPage() {
           <div className="audio-artist">{artist}</div>
           <div className="audio-technical" aria-label="Audio technical information">
             {technical.map((label, index) => (
-              <React.Fragment key={label}>
+              <React.Fragment key={index + label}>
                 {index > 0 && <span className="audio-technical-dot">•</span>}
-                <span className={index === 0 ? 'audio-format-badge' : ''}>{label}</span>
+                <span className={index === 0 ? 'audio-format-badge' : 'ellipsis'} title={label}>{label}</span>
               </React.Fragment>
             ))}
           </div>

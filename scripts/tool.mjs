@@ -644,7 +644,9 @@ async function main() {
     case 'start': {
       if (!exists(path.join(root, 'dist-main/index.js')) || !exists(path.join(root, 'dist/renderer/index.html'))) fail('Run build before start')
       const { default: electronPath } = await import('electron')
-      const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
+      const env = { ...process.env }
+      delete env.ELECTRON_RUN_AS_NODE
+      delete env.AURORA_DEV_URL
       run(electronPath, ['.'], { env }); break
     }
     case 'doctor': doctor(); break

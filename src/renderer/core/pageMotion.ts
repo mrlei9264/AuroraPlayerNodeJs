@@ -6,7 +6,7 @@ export const PAGE_EXIT = { opacity: 0, transition: { duration: 0.075, ease: 'eas
 // Match dock order. Nested destinations move forward within their parent.
 const order: Record<Section, number> = {
   home: 0, library: 1, videos: 2, music: 3, playlists: 4,
-  remote: 5, downloads: 6, settings: 7, player: 8
+  onlineMusic: 5, remote: 6, downloads: 7, settings: 8, player: 9
 }
 const networkDepth = { sources: 0, browser: 1, config: 2, downloads: 2 }
 

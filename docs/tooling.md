@@ -13,8 +13,8 @@ npm run tool -- build --dry-run
 
 | 目的 | 命令 |
 | --- | --- |
-| 启动开发版 | `npm run dev` |
-| 启动已有生产构建 | `npm start` |
+| 启动开发版，提供 Vite 界面热更新 | `npm run dev` |
+| 直接启动已有生产构建，跳过编译和热更新服务 | `npm start` |
 | 增量构建全部应用代码 | `npm run build` |
 | 清理旧产物后完整构建 | `npm run build:full` |
 | 完整构建并重编译 mpv | `npm run build:full -- --native` |

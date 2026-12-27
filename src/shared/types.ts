@@ -318,6 +318,7 @@ export type PlayPlanResult =
   | 'remoteBlurayImageUnavailable'
 
 export interface PlayPlan {
+  onlineId?: string
   ok: boolean
   result: PlayPlanResult
   item: MediaItem | null
@@ -403,6 +404,7 @@ export interface WindowState {
 
 export type Section =
   | 'home'
+  | 'onlineMusic'
   | 'videos'
   | 'music'
   | 'playlists'

@@ -1,3 +1,5 @@
+import { LIVE_BANDS_HZ } from '../../shared/audioSpectrum'
+
 export const SPECTRUM_BANDS = 128
 export const SPECTRUM_MIN_DB = -90
 export const SPECTRUM_MAX_DB = -6
@@ -7,6 +9,25 @@ const MAX_HZ = 12_000
 const BAND_RATIO = (MAX_HZ / MIN_HZ) ** (1 / (SPECTRUM_BANDS - 1))
 
 export const frequencyForBand = (index: number): number => MIN_HZ * BAND_RATIO ** index
+
+const liveMap = Array.from({ length: SPECTRUM_BANDS }, (_, band) => {
+  const hz = Math.max(LIVE_BANDS_HZ[0], Math.min(LIVE_BANDS_HZ.at(-1)!, frequencyForBand(band)))
+  const hi = Math.max(1, LIVE_BANDS_HZ.findIndex(center => center >= hz))
+  const lo = hi - 1
+  return { lo, hi, mix: Math.log(hz / LIVE_BANDS_HZ[lo]) / Math.log(LIVE_BANDS_HZ[hi] / LIVE_BANDS_HZ[lo]) }
+})
+
+/** Interpolate measured RMS levels on the same log-frequency axis as the FFT. */
+export function mapLiveBands(levels: number[], gain: number, output: Float32Array): void {
+  // The filter runs before the volume control. Wide RMS bands contain more
+  // energy than single FFT bins, so reserve extra headroom for loud passages.
+  const offset = 20 * Math.log10(Math.max(1e-8, gain)) - 8
+  for (let i = 0; i < liveMap.length; i++) {
+    const { lo, hi, mix } = liveMap[i]
+    const db = levels[lo] * (1 - mix) + levels[hi] * mix + offset
+    output[i] = Math.max(0, Math.min(1, (db - NOISE_FLOOR_DB) / (SPECTRUM_MAX_DB - NOISE_FLOOR_DB))) ** 0.9
+  }
+}
 
 /** One Hz-based logarithmic scale for Web Audio and native PCM analysis. */
 export function mapFrequencyBands(decibels: ArrayLike<number>, binHz: number, output: Float32Array): void {

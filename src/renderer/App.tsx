@@ -19,6 +19,7 @@ const DownloadsPage = lazy(() => import('./pages/downloads').then((module) => ({
 const SettingsPage = lazy(() => import('./pages/settings').then((module) => ({ default: module.SettingsPage })))
 const VideoPlayerPage = lazy(() => import('./pages/playerVideo').then((module) => ({ default: module.VideoPlayerPage })))
 const MusicPlayerPage = lazy(() => import('./pages/playerMusic').then((module) => ({ default: module.MusicPlayerPage })))
+const OnlineMusicPage = lazy(() => import('./pages/onlineMusic'))
 const MediaDetailsPage = lazy(() => import('./pages/mediaDetails').then((module) => ({ default: module.MediaDetailsPage })))
 import { applyBackgroundImage, applyTypographySettings } from './core/appearance'
 import { StartupAnimation } from './shell/startupAnimation'
@@ -63,6 +64,8 @@ function MainView({ nav, playerKind, preparation }: {
       return <BrowsePage kind="video" />
     case 'music':
       return <BrowsePage kind="audio" />
+    case 'onlineMusic':
+      return <OnlineMusicPage />
     case 'playlists':
       return <PlaylistsPage playlistId={nav.playlistId} />
     case 'remote':

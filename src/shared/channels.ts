@@ -1,4 +1,5 @@
 export const I = {
+  onlineMusic: 'music:online',
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',
   configurationExport: 'configuration:export',
@@ -99,6 +100,7 @@ export const I = {
 export type InvokeChannel = (typeof I)[keyof typeof I]
 
 export const E = {
+  liveSpectrum: 'ev:liveSpectrum',
   sessionFlushRequested: 'ev:sessionFlushRequested',
   settingsChanged: 'ev:settings',
   libraryChanged: 'ev:library',

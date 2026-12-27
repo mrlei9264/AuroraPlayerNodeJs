@@ -60,5 +60,15 @@ export function useArtworkTint(src: string | null) {
     '--art-shade': value.bright ? '82%' : '66%',
     '--art-glass': value.bright ? '78%' : '54%'
   } as CSSProperties : undefined
-  return { onLoad, style }
+  return { onLoad, onError: handleArtworkError, style }
+}
+
+function handleArtworkError(event: SyntheticEvent<HTMLImageElement>) {
+  const image = event.currentTarget
+  // A cover CDN may allow display without allowing canvas pixel access.
+  if (image.crossOrigin && image.src.startsWith('https://')) {
+    const source = image.src
+    image.removeAttribute('crossorigin')
+    image.src = source
+  } else image.hidden = true
 }

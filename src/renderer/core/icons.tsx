@@ -3,6 +3,8 @@ import React from 'react'
 const paths: Record<string, string> = {
   play: 'M8 5.14v14l11-7-11-7z',
   home: 'M3 11L12 3l9 8M5 10v10h5v-6h4v6h5V10',
+  user: 'M16 8a4 4 0 11-8 0 4 4 0 018 0zM4 21v-2a5 5 0 015-5h6a5 5 0 015 5v2',
+  logout: 'M10 4H5a2 2 0 00-2 2v12a2 2 0 002 2h5m-1-8h12m-5-5 5 5-5 5',
   pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   next: 'M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z',
   prev: 'M18 6l-8.5 6L18 18V6zM6 6h2v12H6V6z',

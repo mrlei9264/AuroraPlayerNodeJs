@@ -1,9 +1,12 @@
 import type { MpvVideoElement, MpvVideoState } from 'electron-mpv-video/renderer'
-import { I } from '../../shared/channels'
+import { E, I } from '../../shared/channels'
+import { LIVE_BANDS_HZ, type LiveSpectrum } from '../../shared/audioSpectrum'
+import { isMusicPlatform } from '../../shared/onlineMusic'
+import { musicRequest } from './onlineMusic'
 import type { Chapter, MediaTrackCatalog, PlayPlan, SessionState, TrackInfo } from '../../shared/types'
 import { PcmSpectrum } from '../audio/pcmSpectrum'
 import { AudioVisualizerDynamics, type VisualizerAudioFrame } from '../audio/spectrum'
-import { mapFrequencyBands, SPECTRUM_BANDS, SPECTRUM_MAX_DB, SPECTRUM_MIN_DB } from '../audio/frequencyBands'
+import { mapFrequencyBands, mapLiveBands, SPECTRUM_BANDS, SPECTRUM_MAX_DB, SPECTRUM_MIN_DB } from '../audio/frequencyBands'
 import { blurayTrackCatalog } from './blurayTracks'
 
 function usesDiscTracks(plan: PlayPlan | null): boolean {
@@ -102,6 +105,9 @@ export class PlayerEngine {
   private sourceNode: MediaElementAudioSourceNode | null = null
   private spectrum = new Float32Array(SPECTRUM_BANDS)
   private readonly pcmSpectrum = new PcmSpectrum()
+  private liveLevels: number[] | null = null
+  private liveAt = 0
+  private unsubscribeLevels?: () => void
   private readonly dynamics = new AudioVisualizerDynamics()
   private readonly spectrumListeners = new Set<(frame: VisualizerAudioFrame) => void>()
   private lastSpectrumAt = 0
@@ -169,6 +175,15 @@ export class PlayerEngine {
     if (events) this.ev = events
     this.hiddenHost = document.createElement('div')
     this.hiddenHost.style.cssText = 'position:fixed;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;left:-9999px;top:0'
+  }
+
+  get currentItem() { return this.plan?.item ?? null }
+
+  updateOnlineItem(item: PlayPlan['item']) {
+    if (!item || !this.plan?.onlineId || this.plan.item?.id !== item.id) return
+    this.plan.item = item
+    if (!this.session.duration && item.duration) this.knownDuration = this.session.duration = item.duration
+    this.emitSession()
   }
 
   private get usesMpv(): boolean { return this.session.kind === 'video' || this.mpvAudio }
@@ -310,7 +325,10 @@ export class PlayerEngine {
 
     try {
       if (!plan.ok || !plan.url.trim()) throw new Error('Invalid media source')
-      if (plan.kind === 'audio') {
+      if (plan.onlineId) {
+        this.mpvAudio = true
+        void this.openMpvIfNeeded()
+      } else if (plan.kind === 'audio') {
         this.loadAudio(plan, epoch)
       } else if (plan.kind === 'video') {
         if (plan.item?.id != null && !usesDiscTracks(plan)) void this.loadTrackCatalog(plan.item.id)
@@ -474,6 +492,22 @@ export class PlayerEngine {
       openingPlayer = player
       if (player.parentElement !== container) container.appendChild(player)
       if (this.loadedMpvSource === plan.url) return
+      if (plan.onlineId) {
+        // Both providers load the owned native session; temporary media URLs stay in main.
+        const platform = plan.item?.protocol
+        if (!isMusicPlatform(platform)) throw new Error('unavailable')
+        await this.applyMpvControls()
+        if (epoch !== this.loadEpoch || player !== this.mpvElement) return
+        this.unsubscribeLevels = window.aurora.on<LiveSpectrum>(E.liveSpectrum, ({ playerId, levels }) => {
+          if (epoch !== this.loadEpoch || playerId !== player.playerId || levels.length !== LIVE_BANDS_HZ.length) return
+          if (this.session.paused || this.session.seeking || this.seekingGesture || this.muted || this.volume <= 0) return
+          this.liveLevels = levels
+          this.liveAt = performance.now()
+        })
+        await musicRequest({ action: 'play', id: plan.onlineId, playerId: player.playerId }, platform)
+        if (epoch === this.loadEpoch && player === this.mpvElement) this.loadedMpvSource = plan.url
+        return
+      }
       await player.open(plan.url)
       if (epoch !== this.loadEpoch || player !== this.mpvElement) return
       this.loadedMpvSource = plan.url
@@ -481,6 +515,7 @@ export class PlayerEngine {
     } catch (error) {
       const message = errorMessage(error)
       if (epoch !== this.loadEpoch || (openingPlayer && openingPlayer !== this.mpvElement)) return
+      if (plan.onlineId && (this.session.loaded || this.mpvLoadTask?.epoch === epoch)) return
       if (isMpvAbortError(message)) {
         this.retireMpvElement('replace')
         // Route remount / StrictMode tore the element down mid-open.
@@ -506,7 +541,11 @@ export class PlayerEngine {
     if (event.currentTarget !== this.mpvElement || !this.usesMpv) return
     const state = event.detail
     if (state.playerId !== this.mpvElement?.playerId) return
-    if (Number.isFinite(state.duration) && state.duration > 0) this.session.duration = this.knownDuration || state.duration
+    if (Number.isFinite(state.duration) && state.duration > 0) {
+      // Catalog lengths may be rounded or differ from the authorized stream.
+      if (this.plan?.onlineId) this.knownDuration = state.duration
+      this.session.duration = this.knownDuration || state.duration
+    }
     if (this.ended) return
     this.updateMpvPosition(state.time)
     // Only the pause property event acknowledges a play/pause command.
@@ -882,16 +921,24 @@ export class PlayerEngine {
       this.playbackConfirmUntil = 0
     }
     this.session.paused = paused
+    if (paused && this.plan?.onlineId) {
+      this.liveLevels = null
+      this.emitSpectrum(this.spectrum.fill(0), false)
+    }
     this.session.phase = paused ? 'paused' : this.session.buffering ? 'buffering' : 'playing'
     this.updateWaitingTimeout()
     if (paused) this.persistPlaybackProgress()
   }
 
-seekTo(value: number): void {
+  seekTo(value: number): void {
     if (!this.session.loaded || !Number.isFinite(value)) return
     const duration = this.knownDuration || this.session.duration
     if (!(duration > 0)) return
     const target = Math.max(0, Math.min(value, duration))
+    if (this.plan?.onlineId) {
+      this.liveLevels = null
+      this.emitSpectrum(this.spectrum.fill(0), false)
+    }
     this.ended = false
     this.session.position = target
     this.session.lastPositionKnown = target
@@ -1105,7 +1152,17 @@ private ensureAudioGraph(): void {
       this.lastSpectrumAt = now
       const playing = this.session.loaded && !this.session.paused && !this.session.buffering &&
         !this.session.seeking && !this.seekingGesture && this.seekTarget === null && !this.muted && this.volume > 0
-      this.emitSpectrum(this.pcmSpectrum.sample(this.session.mediaId, this.session.position, playing, this.volume / 100), playing)
+      if (this.plan?.onlineId) {
+        if (this.liveLevels && playing && now - this.liveAt < 500) {
+          mapLiveBands(this.liveLevels, this.volume / 100, this.spectrum)
+          this.emitSpectrum(this.spectrum, true)
+        } else if (this.liveLevels) {
+          this.liveLevels = null
+          this.emitSpectrum(this.spectrum.fill(0), false)
+        }
+      } else {
+        this.emitSpectrum(this.pcmSpectrum.sample(this.session.mediaId, this.session.position, playing, this.volume / 100), playing)
+      }
     }
     if (this.session.kind === 'audio' && this.video && !this.video.paused) {
       this.updateAudioPosition(this.video)
@@ -1155,7 +1212,7 @@ private ensureAudioGraph(): void {
   }
 
   private requestNetworkStats(): void {
-    if (!this.networkMedia || this.networkStatsPending) return
+    if (!this.networkMedia || this.plan?.onlineId || this.networkStatsPending) return
     const epoch = this.networkStatsEpoch
     this.networkStatsPending = true
     void window.aurora.invoke(I.networkStats).then((value) => {
@@ -1249,6 +1306,7 @@ private updateVideoClockStall(now: number): void {
 
   private failPlayback(message: string): void {
     if (this.session.idle || this.session.phase === 'error') return
+    if (this.plan?.onlineId && /https?:\/\//i.test(message)) message = 'unavailable'
     const playbackError = usesDiscTracks(this.plan) ? `Blu-ray: ${message || 'Playback error'}` : message || 'Playback error'
     console.error('[PlayerEngine] playback failed', { message: playbackError, mediaId: this.session.mediaId, kind: this.session.kind })
     this.clearLoadTimeout()
@@ -1325,7 +1383,7 @@ private updateVideoClockStall(now: number): void {
   }
 
   persistPlaybackProgress(): SessionState | null {
-    if (!this.session.loaded || this.session.idle || this.session.mediaId == null ||
+    if (this.plan?.onlineId || !this.session.loaded || this.session.idle || this.session.mediaId == null ||
         this.session.seeking || this.seekingGesture || this.video?.seeking || this.seekTarget !== null) return null
     if (this.session.kind === 'audio' && this.video) this.updateAudioPosition(this.video)
     else if (!this.ended && this.mpvElement) this.updateMpvPosition(this.mpvElement.currentTime)
@@ -1366,8 +1424,15 @@ private updateVideoClockStall(now: number): void {
   }
 
   private retireMpvElement(reason: 'replace' | 'failure' | 'stop'): void {
+    this.unsubscribeLevels?.()
+    this.unsubscribeLevels = undefined
+    this.liveLevels = null
     const player = this.mpvElement
     if (!player) return
+    const platform = this.plan?.item?.protocol
+    if (this.plan?.onlineId && player.playerId && isMusicPlatform(platform)) {
+      void musicRequest({ action: 'release', playerId: player.playerId }, platform).catch(() => {})
+    }
     this.mpvElement = null
     this.mpvLoadTask = null
     this.loadedMpvSource = ''
