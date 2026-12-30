@@ -652,12 +652,9 @@ html.reduce-motion .cover-generation-spinner { animation: none; }
 @media (prefers-reduced-motion: reduce) { .cover-generation-spinner { animation: none; } }
 
 /* Keep the artwork muted on hover while leaving the progress indicator legible. */
-#root :is(.tile-media, .row-thumb, .cinema-card-image, .library-file-art, .library-collection-preview, .media-details-art):has(> .cover-generation) > :is(img, .media-artwork-fallback, .media-details-art-fallback),
+#root :is(.tile-media, .row-thumb, .cinema-card-image, .library-file-art, .library-collection-preview):has(> .cover-generation) > :is(img, .media-artwork-fallback),
 #root .prism-home:has(> .cover-generation) > .prism-home-canvas > img {
   filter: grayscale(1) brightness(.68) !important;
-}
-.media-details-page:has(.media-details-art > .cover-generation) > .media-details-backdrop {
-  filter: blur(38px) grayscale(1);
 }
 :is(.tile-media, .cinema-card-image, .library-file-art):has(> .cover-generation) > :is(.tile-play, .cinema-card-play, .library-card-play) {
   visibility: hidden;

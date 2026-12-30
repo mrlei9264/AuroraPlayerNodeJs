@@ -1,4 +1,3 @@
-import { ToolsHost } from './shell/tools'
 import { PAGE_ENTER, PAGE_EXIT, pageDirection, pageKey } from './core/pageMotion'
 import { useSystemReducedMotion } from './core/systemMotion'
 import { VisualQualityProvider, useVisualQuality } from './core/visualQuality'
@@ -13,14 +12,12 @@ import { DynamicIsland } from './shell/notifications'
 const HomePage = lazy(() => import('./pages/home').then((module) => ({ default: module.HomePage })))
 const BrowsePage = lazy(() => import('./pages/browse').then((module) => ({ default: module.BrowsePage })))
 const LibraryPage = lazy(() => import('./pages/library').then((module) => ({ default: module.LibraryPage })))
-const PlaylistsPage = lazy(() => import('./pages/playlists').then((module) => ({ default: module.PlaylistsPage })))
 const RemotePage = lazy(() => import('./pages/remote').then((module) => ({ default: module.RemotePage })))
 const DownloadsPage = lazy(() => import('./pages/downloads').then((module) => ({ default: module.DownloadsPage })))
 const SettingsPage = lazy(() => import('./pages/settings').then((module) => ({ default: module.SettingsPage })))
 const VideoPlayerPage = lazy(() => import('./pages/playerVideo').then((module) => ({ default: module.VideoPlayerPage })))
 const MusicPlayerPage = lazy(() => import('./pages/playerMusic').then((module) => ({ default: module.MusicPlayerPage })))
 const OnlineMusicPage = lazy(() => import('./pages/onlineMusic'))
-const MediaDetailsPage = lazy(() => import('./pages/mediaDetails').then((module) => ({ default: module.MediaDetailsPage })))
 import { applyBackgroundImage, applyTypographySettings } from './core/appearance'
 import { StartupAnimation } from './shell/startupAnimation'
 const MotionLabPage = lazy(() => import('./pages/motionLab').then((module) => ({ default: module.MotionLabPage })))
@@ -66,8 +63,6 @@ function MainView({ nav, playerKind, preparation }: {
       return <BrowsePage kind="audio" />
     case 'onlineMusic':
       return <OnlineMusicPage />
-    case 'playlists':
-      return <PlaylistsPage playlistId={nav.playlistId} />
     case 'remote':
       return <RemotePage nav={nav} />
     case 'downloads':
@@ -75,7 +70,6 @@ function MainView({ nav, playerKind, preparation }: {
     case 'settings':
       return <SettingsPage />
     case 'library':
-      if (nav.mediaId != null) return <MediaDetailsPage mediaId={nav.mediaId} fromHome={nav.detailsOrigin === 'home'} />
       return <LibraryPage />
     case 'player':
       if (playerKind === 'audio') return <MusicPlayerPage />
@@ -245,7 +239,6 @@ function ShellInner() {
         {showChrome && <HudHost />}
         <GlobalShortcuts />
         <DragDropImporter />
-        <ToolsHost />
         <TooltipHost />
       </div>
     </MotionConfig>

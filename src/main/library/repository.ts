@@ -284,68 +284,6 @@ export class LibraryRepository {
     return rows.map((r) => r.media_id)
   }
 
-  loadPlaylists(): { id: number; name: string; createdAt: number; mediaIds: number[] }[] {
-    const rows = this.db.prepare(
-      `SELECT p.id, p.name, p.created_at, pe.media_id
-       FROM playlists p
-       LEFT JOIN playlist_entries pe ON pe.playlist_id = p.id
-       ORDER BY p.created_at DESC, pe.position`
-    ).all() as { id: number; name: string; created_at: number; media_id: number | null }[]
-    const playlists = new Map<number, { id: number; name: string; createdAt: number; mediaIds: number[] }>()
-    for (const row of rows) {
-      let playlist = playlists.get(row.id)
-      if (!playlist) {
-        playlist = { id: row.id, name: row.name, createdAt: row.created_at, mediaIds: [] }
-        playlists.set(row.id, playlist)
-      }
-      if (row.media_id != null) playlist.mediaIds.push(row.media_id)
-    }
-    return [...playlists.values()]
-  }
-
-  createPlaylist(name: string): number {
-    const res = this.db.prepare('INSERT INTO playlists (name, created_at) VALUES (?, ?)').run(name, Date.now())
-    return Number(res.lastInsertRowid)
-  }
-
-  renamePlaylist(id: number, name: string): void {
-    this.db.prepare('UPDATE playlists SET name = ? WHERE id = ?').run(name, id)
-  }
-
-  removePlaylist(id: number): void {
-    this.db.prepare('DELETE FROM playlists WHERE id = ?').run(id)
-    this.db.prepare('DELETE FROM playlist_entries WHERE playlist_id = ?').run(id)
-  }
-
-  addPlaylistEntry(playlistId: number, mediaId: number, position: number): void {
-    this.db.prepare('INSERT OR IGNORE INTO playlist_entries (playlist_id, media_id, position) VALUES (?, ?, ?)').run(playlistId, mediaId, position)
-  }
-
-  removePlaylistEntry(playlistId: number, mediaId: number): void {
-    const row = this.db.prepare('SELECT position FROM playlist_entries WHERE playlist_id = ? AND media_id = ?').get(playlistId, mediaId) as { position: number } | undefined
-    if (!row) return
-    this.db.prepare('DELETE FROM playlist_entries WHERE playlist_id = ? AND position = ?').run(playlistId, row.position)
-    this.db.prepare('UPDATE playlist_entries SET position = position - 1 WHERE playlist_id = ? AND position > ?').run(playlistId, row.position)
-  }
-
-  movePlaylistEntry(playlistId: number, fromIndex: number, toIndex: number): void {
-    const rows = this.db.prepare('SELECT media_id FROM playlist_entries WHERE playlist_id = ? ORDER BY position').all(playlistId) as { media_id: number }[]
-    if (!Number.isSafeInteger(fromIndex) || !Number.isSafeInteger(toIndex) || fromIndex < 0 || fromIndex >= rows.length || toIndex < 0 || toIndex >= rows.length || fromIndex === toIndex) return
-    const [moved] = rows.splice(fromIndex, 1)
-    rows.splice(toIndex, 0, moved)
-    this.db.prepare('DELETE FROM playlist_entries WHERE playlist_id = ?').run(playlistId)
-    const stmt = this.db.prepare('INSERT INTO playlist_entries (playlist_id, media_id, position) VALUES (?, ?, ?)')
-    rows.forEach((r, i) => stmt.run(playlistId, r.media_id, i))
-  }
-
-  referencesForMediaId(mediaId: number): { playlistId: number; playlistName: string }[] {
-    return this.db
-      .prepare(
-        'SELECT p.id AS playlistId, p.name AS playlistName FROM playlist_entries pe JOIN playlists p ON p.id = pe.playlist_id WHERE pe.media_id = ?'
-      )
-      .all(mediaId) as { playlistId: number; playlistName: string }[]
-  }
-
   loadManagedFolders(): { path: string; lastScanned: number }[] {
     return this.db.prepare('SELECT * FROM managed_folders ORDER BY path').all() as { path: string; lastScanned: number }[]
   }

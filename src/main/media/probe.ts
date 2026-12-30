@@ -5,7 +5,7 @@ import { app, ipcMain, nativeImage } from 'electron'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { I, E } from '../../shared/channels'
-import { cleanMediaText, isBlurayMedia, type AudioMetadata, type Chapter, type CoverGenerationStage, type MediaAudioFeatures, type MediaItem, type MediaTrackCatalog, type ProbeProgress, type TrackInfo } from '../../shared/types'
+import { cleanMediaText, isBlurayMedia, type Chapter, type CoverGenerationStage, type MediaAudioFeatures, type MediaItem, type MediaTrackCatalog, type ProbeProgress, type TrackInfo } from '../../shared/types'
 import { coverFrameLimit, discCoverTimes, videoCoverCrop, videoCoverHasPicture, videoCoverSize, videoCoverTime, type VideoCoverFrame } from '../../shared/videoCover'
 import { LibraryRepository } from '../library/repository'
 import { Logger } from '../system/diagnostics'
@@ -16,28 +16,6 @@ import { blurayDevicePath } from '../playback/bluray'
 const execFileAsync = promisify(execFile)
 const PROBE_CACHE_LIMIT = 256
 const MAX_CONCURRENT_PROBES = 3
-
-function musicMetadata(formatTags: Record<string, string> = {}, streamTags: Record<string, string> = {}): AudioMetadata {
-  const tags = new Map<string, string>()
-  for (const source of [streamTags, formatTags]) {
-    for (const [key, value] of Object.entries(source)) {
-      const text = cleanMediaText(value)
-      if (text) tags.set(key.toLowerCase().replace(/[\s_-]/g, ''), text.slice(0, 2000))
-    }
-  }
-  const pick = (...keys: string[]) => keys.map((key) => tags.get(key)).find(Boolean) ?? ''
-  const number = (key: string, ...totalKeys: string[]) => {
-    const value = pick(key, `${key}number`)
-    const total = pick(...totalKeys)
-    return value && total && !value.includes('/') ? `${value}/${total}` : value
-  }
-  return {
-    title: pick('title'), artist: pick('artist', 'artists', 'performer', 'author'), album: pick('album'),
-    albumArtist: pick('albumartist'), composer: pick('composer'), genre: pick('genre'), date: pick('date', 'year', 'originaldate'),
-    track: number('track', 'tracktotal', 'totaltracks'), disc: number('disc', 'disctotal', 'totaldiscs'),
-    publisher: pick('publisher', 'organization', 'label'), copyright: pick('copyright'), comment: pick('comment', 'description')
-  }
-}
 
 function readLru<K, V>(cache: Map<K, V>, key: K): V | undefined {
   const value = cache.get(key)
@@ -340,14 +318,14 @@ export class MediaProbeService {
     return item.duration > 0 && Number.isFinite(item.duration) ? item.duration : 0
   }
 
-  async getTracks(mediaId: number, inputOverride?: string): Promise<MediaTrackCatalog> {
+  async getTracks(mediaId: number): Promise<MediaTrackCatalog> {
     const empty: MediaTrackCatalog = { video: [], audio: [], subtitles: [], chapters: [], width: 0, height: 0, fps: 0 }
     const cached = readLru(this.trackCache, mediaId)
     if (cached) return cached
     const item = this.repo.findById(mediaId)
     if (!item || item.isImage) return empty
     if (isBlurayMedia(item)) return { ...empty, duration: item.duration }
-    const input = inputOverride ?? (item.protocol === 'local' ? item.url : this.mediaUrlFor(item))
+    const input = item.protocol === 'local' ? item.url : this.mediaUrlFor(item)
     try {
       const { stdout } = await execFileAsync(resolveMediaCommand('ffprobe'), [
         '-v', 'error',
@@ -357,7 +335,7 @@ export class MediaProbeService {
         '-of', 'json',
         input
       ], { windowsHide: true, timeout: 45_000, maxBuffer: 8 * 1024 * 1024 })
-      const parsed = JSON.parse(stdout) as { streams?: FfprobeTrackStream[]; chapters?: FfprobeChapter[]; format?: { tags?: Record<string, string>; duration?: string; bit_rate?: string } }
+      const parsed = JSON.parse(stdout) as { streams?: FfprobeTrackStream[]; chapters?: FfprobeChapter[]; format?: { duration?: string; bit_rate?: string } }
       const video: TrackInfo[] = []
       const audio: TrackInfo[] = []
       const subtitles: TrackInfo[] = []
@@ -416,7 +394,6 @@ export class MediaProbeService {
         video, audio, subtitles, chapters, width, height, fps,
         duration: finitePositive(parsed.format?.duration),
         bitrate: finitePositive(parsed.format?.bit_rate),
-        music: item.isAudio ? musicMetadata(parsed.format?.tags, parsed.streams?.find((stream) => stream.codec_type === 'audio')?.tags) : undefined,
         videoCodec: cleanMediaText(primaryVideo?.codec_name),
         videoProfile: cleanMediaText(primaryVideo?.profile),
         pixelFormat,

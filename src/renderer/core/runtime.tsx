@@ -8,7 +8,6 @@ import type {
   MediaItem,
   MediaKind,
   LocalImportResult,
-  Playlist,
   RemoteSource,
   RemoteSourceInput,
   RemoteEntry,
@@ -138,7 +137,6 @@ interface RuntimeState {
   settings: AppSettingsData
   appInfo: AppInfo | null
   library: MediaItem[]
-  playlists: Playlist[]
   sources: RemoteSource[]
   downloads: DownloadTask[]
   downloadOptions: DownloadOptions
@@ -211,13 +209,6 @@ interface RuntimeApi {
   setFavorites: (ids: number[], favorite: boolean) => Promise<void>
   relocate: (id: number) => Promise<boolean>
   autoMatch: () => Promise<void>
-  updateMeta: (id: number, fields: Partial<Pick<MediaItem, 'title' | 'artist' | 'album'>>) => Promise<void>
-  createPlaylist: (name: string) => Promise<number>
-  renamePlaylist: (id: number, name: string) => Promise<void>
-  deletePlaylist: (id: number) => Promise<void>
-  addToPlaylist: (playlistId: number, ids: number[]) => Promise<number>
-  removePlaylistEntry: (playlistId: number, mediaId: number) => Promise<void>
-  movePlaylistEntry: (playlistId: number, from: number, to: number) => Promise<void>
   saveSource: (input: RemoteSourceInput, id?: number) => Promise<boolean>
   deleteSource: (id: number) => Promise<void>
   testSource: (input: RemoteSourceInput, id?: number) => Promise<{ ok: boolean; error?: string; errorKind?: string; secure?: boolean }>
@@ -264,7 +255,6 @@ type LibraryRuntimeValue = Pick<RuntimeState, 'settings' | 'library'> &
     | 'prompt'
     | 'openPath'
     | 'openCtxMenu'
-    | 'navigate'
     | 'toast'
   > & { currentMediaId: number | null }
 
@@ -293,7 +283,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
   useLayoutEffect(() => { settingsRef.current = settings }, [settings])
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const [library, setLibrary] = useState<MediaItem[]>([])
-  const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [sources, setSources] = useState<RemoteSource[]>([])
   const [downloads, setDownloads] = useState<DownloadTask[]>([])
   const [downloadOptions, setDownloadOptions] = useState<DownloadOptions>({ threadCount: 4, speedLimitMbps: 0 })
@@ -942,34 +931,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     toast(matched > 0 ? 'success' : 'info', t(matched > 0 ? 'autoMatchCompletedNotification' : 'autoMatchEmptyNotification', { count: matched }))
   }, [t, toast])
 
-  const updateMeta = useCallback(async (id: number, fields: Partial<Pick<MediaItem, 'title' | 'artist' | 'album'>>) => {
-    await p(I.libraryUpdateMeta, id, fields)
-  }, [])
-
-  const createPlaylist = useCallback(async (name: string) => {
-    return p<number>(I.playlistCreate, name)
-  }, [])
-
-  const renamePlaylist = useCallback(async (id: number, name: string) => {
-    await p(I.playlistRename, id, name)
-  }, [])
-
-  const deletePlaylist = useCallback(async (id: number) => {
-    await p(I.playlistRemove, id)
-  }, [])
-
-  const addToPlaylist = useCallback(async (playlistId: number, ids: number[]) => {
-    return p<number>(I.playlistAddMedia, playlistId, ids)
-  }, [])
-
-  const removePlaylistEntry = useCallback(async (playlistId: number, mediaId: number) => {
-    await p(I.playlistRemoveEntry, playlistId, mediaId)
-  }, [])
-
-  const movePlaylistEntry = useCallback(async (playlistId: number, from: number, to: number) => {
-    await p(I.playlistMoveEntry, playlistId, from, to)
-  }, [])
-
   const saveSource = useCallback(
     async (input: RemoteSourceInput, id?: number) => {
       const ok = await p<boolean>(I.sourceSave, input, id ?? null)
@@ -1130,8 +1091,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       if (!mounted) return
       setLibrary(lib)
       applySettingsSnapshot(s)
-      const [pl, src, dls, dlOptions, prb, info, wst, notifications] = await Promise.all([
-        p<Playlist[]>(I.playlistsGet),
+      const [src, dls, dlOptions, prb, info, wst, notifications] = await Promise.all([
         p<RemoteSource[]>(I.sourcesList),
         p<DownloadTask[]>(I.downloadsList),
         p<DownloadOptions>(I.downloadOptionsGet),
@@ -1141,7 +1101,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
         p<NotificationRecord[]>(I.notificationsList)
       ])
       if (!mounted) return
-      setPlaylists(pl)
       setSources(src)
       setDownloads(dls)
       setDownloadOptions(dlOptions)
@@ -1253,7 +1212,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       })
     }))
     unsubs.push(window.aurora.on(E.libraryChanged, (items: MediaItem[]) => setLibrary(items)))
-    unsubs.push(window.aurora.on(E.playlistsChanged, (pl: Playlist[]) => setPlaylists(pl)))
     unsubs.push(window.aurora.on(E.sourcesChanged, (src: RemoteSource[]) => setSources(src)))
     unsubs.push(window.aurora.on(E.folderScanProgress, (prg: { folder: string; phase: string; found: number }) => {
       if (prg.phase === 'done') toast('success', t('libraryScanCompletedNotification'))
@@ -1357,13 +1315,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     setFavorites,
     relocate,
     autoMatch,
-    updateMeta,
-    createPlaylist,
-    renamePlaylist,
-    deletePlaylist,
-    addToPlaylist,
-    removePlaylistEntry,
-    movePlaylistEntry,
     saveSource,
     deleteSource,
     testSource,
@@ -1403,7 +1354,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       settings: settings ?? (null as never),
       appInfo,
       library,
-      playlists,
       sources,
       downloads,
       downloadOptions,
@@ -1423,7 +1373,7 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
       ...api
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [settings, appInfo, library, playlists, sources, downloads, downloadOptions, probe, nav, session, preparingPlayback, tracks, lyrics, win, hud, updateStatus, toasts, notificationHistory, dialog, ctxMenu, t, theme]
+    [settings, appInfo, library, sources, downloads, downloadOptions, probe, nav, session, preparingPlayback, tracks, lyrics, win, hud, updateStatus, toasts, notificationHistory, dialog, ctxMenu, t, theme]
   )
 
   const libraryValue = useMemo<LibraryRuntimeValue>(() => ({
@@ -1441,7 +1391,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     prompt,
     openPath,
     openCtxMenu,
-    navigate,
     toast
   }), [
     settings,
@@ -1458,7 +1407,6 @@ export function RuntimeProvider({ children }: { children: React.ReactNode }) {
     prompt,
     openPath,
     openCtxMenu,
-    navigate,
     toast
   ])
 

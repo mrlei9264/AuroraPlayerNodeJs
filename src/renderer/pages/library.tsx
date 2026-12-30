@@ -1,6 +1,4 @@
-import { openTools } from '../shell/toolEvents'
 import { useSystemReducedMotion } from '../core/systemMotion'
-import { useVideoArtwork, changePoster, hasCustomPoster } from '../shared/videoArtwork'
 import { isPlaybackComplete } from '../../shared/playback'
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useId } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
@@ -301,7 +299,7 @@ function readBrowsePreference(): { kind: LibraryTab; query: string; source: Sour
 }
 
 function LibraryPageView() {
-  const { t, settings, library, currentMediaId, play, addMediaDialog, toggleFavorite, setFavorites, removeMedia, confirm, prompt, openPath, openCtxMenu, navigate, addFolderDialog, toast } = useLibraryRuntime()
+  const { t, settings, library, currentMediaId, play, addMediaDialog, toggleFavorite, setFavorites, removeMedia, confirm, prompt, openPath, openCtxMenu, addFolderDialog, toast } = useLibraryRuntime()
   const locale = settings?.language === 'zh' ? 'zh-CN' : 'en-US'
   const [availabilityRefreshing, setAvailabilityRefreshing] = useState(false)
   const refreshAvailability = useCallback(async (includeRemote = true) => {
@@ -456,7 +454,7 @@ function LibraryPageView() {
         kind,
         item,
         title: displayMediaTitle(item.title, item.fileName),
-        artwork: item.coverPath ? coverUrl(item.coverPath) : null,
+        artwork: !item.isAudio && item.coverPath ? coverUrl(item.coverPath) : null,
         overlayDuration: formatOverlayDuration(item.duration),
         metadata: metadataFor(item, unknownArtist, videoLabel, hourLabel, minuteLabel)
       })))
@@ -765,14 +763,6 @@ function LibraryPageView() {
     })
   }
 
-  const updatePoster = async (id: number, action: 'choose' | 'reset') => {
-    try {
-      if (await changePoster(id, action)) toast('info', t(action === 'choose' ? 'posterSaved' : 'posterRestored'))
-    } catch {
-      toast('error', t(action === 'choose' ? 'posterFailed' : 'libraryActionFailed'))
-    }
-  }
-
   const openCardMenu = (event: React.MouseEvent, card: LibraryCardData) => {
     event.preventDefault()
     event.stopPropagation()
@@ -781,14 +771,8 @@ function LibraryPageView() {
     openCtxMenu(anchor?.left ?? event.clientX, anchor?.bottom ?? event.clientY, [
       { label: selectedMediaIds.has(item.id) ? t('deselectItem') : t('selectItem'), icon: 'check', checked: selectedMediaIds.has(item.id), onSelect: () => { setSelectionMode(true); toggleSelected([item.id]) } },
       { divider: true },
-      { label: t('play'), icon: 'play', onSelect: () => void play([item.id], 0) },
-      { label: t('mediaInfo'), icon: 'info', onSelect: () => navigate({ section: 'library', mediaId: item.id }) },
-      { label: t('edit'), icon: 'edit', onSelect: () => openTools('edit',[item.id]) },
-      { label: t('addToPlaylist'), icon: 'playlist', onSelect: () => openTools('add',[item.id]) },
       { label: item.favorite ? t('unfavorite') : t('favorite'), icon: 'heart', checked: item.favorite, onSelect: () => toggleFavorite(item.id) },
       { divider: true },
-      ...(!item.isAudio ? [{ label: t('choosePoster'), icon: 'image' as const, onSelect: () => void updatePoster(item.id, 'choose') }] : []),
-      ...(hasCustomPoster(item.id) ? [{ label: t('resetPoster'), icon: 'refresh' as const, onSelect: () => void updatePoster(item.id, 'reset') }] : []),
       ...(!item.isAudio ? [{ label: t('regenerateCover'), icon: 'refresh' as const, disabled: !item.sourceAvailable, onSelect: () => void p(I.probeRegenerateCover, item.id) }] : []),
       { label: t('revealFile'), icon: 'folder', disabled: item.protocol !== 'local' || !item.sourceAvailable, onSelect: () => void openPath(item.url) },
       { divider: true },
@@ -816,7 +800,6 @@ function LibraryPageView() {
         disabled: playableIds.length === 0,
         onSelect: () => void play(playableIds, 0)
       },
-      { label: t('addToPlaylist'), icon: 'playlist', onSelect: () => openTools('add',collectionIds) },
       {
         label: expandedCollections.has(collection.id) ? t('collapseCollection') : t('expandCollection'),
         icon: expandedCollections.has(collection.id) ? 'chevronUp' : 'chevronDown',
@@ -929,7 +912,6 @@ function LibraryPageView() {
               ? <span className="library-toolbar-hint is-results" aria-live="polite">{t('libraryResults', { count: visibleCards.length.toLocaleString(locale) })}</span>
               : <button type="button" className="library-toolbar-info" data-tooltip={t('libraryBrowseHint')} aria-label={t('libraryBrowseHint')}><Icon name="info" size={16} /></button>)}
             <div className="library-toolbar-actions" role="group" aria-label={t('libraryActions')}>
-              <button className="library-action icon" aria-label={t('playlists')} data-tooltip={t('playlists')} onClick={()=>navigate({section:'playlists'})}><Icon name="playlist" size={17}/></button>
               <LiquidGlass pane />
               <button ref={searchToggleRef} type="button" className="library-action icon" onClick={openSearch} aria-label={t('search')} data-tooltip={t('search')} aria-expanded={searchOpen}><Icon name="search" size={17} /></button>
               <LibraryToolbarMenu label={t('addMedia')} icon="plus" options={[
@@ -979,7 +961,6 @@ function LibraryPageView() {
           {selectionMode ? (
             <div className="library-batch-actions" role="group" aria-label={t('selectedCount', { count: selectedCards.length })}>
               <button type="button" className="library-action" disabled={!visibleMediaIds.length} onClick={toggleSelectAll}><Icon name={allVisibleSelected ? 'close' : 'check'} size={16} />{allVisibleSelected ? t('deselectAll') : t('selectAll')}</button>
-              <button className="library-action icon" disabled={!selectedCards.length} aria-label={t('addToPlaylist')} data-tooltip={t('addToPlaylist')} onClick={()=>openTools('add', selectedCards.map(card=>card.item.id))}><Icon name="playlist" size={16}/></button>
               <span aria-live="polite">{t('selectedCount', { count: selectedCards.length })}</span>
               <button type="button" className="library-action" disabled={!selectedCards.length} onClick={() => void setFavorites(selectedCards.map((card) => card.item.id), !allSelectedFavorite).catch(() => toast('error', t('libraryActionFailed')))}><Icon name="heart" size={16} />{allSelectedFavorite ? t('unfavorite') : t('favorite')}</button>
               <button type="button" className="library-action" disabled={selectedCards.length < 2} onClick={() => void createCollection()}><Icon name="library" size={16} />{t('combineAsCollection')}</button>
@@ -1020,10 +1001,9 @@ function LibraryPageView() {
                         style={{ '--library-entry-index': Math.min(index, 8) } as React.CSSProperties}
                       >
                         {entry.type === 'item' ? (
-                          <LibraryFileCard poster={view === 'poster'} card={entry.card} current={entry.card.item.id === currentMediaId} selected={selectedMediaIds.has(entry.card.item.id)} selectionMode={selectionMode} onToggleFavorite={() => void toggleFavorite(entry.card.item.id)} onOpen={(event) => openCard(entry.card, event)} onContextMenu={(event) => openCardMenu(event, entry.card)} />
+                          <LibraryFileCard card={entry.card} current={entry.card.item.id === currentMediaId} selected={selectedMediaIds.has(entry.card.item.id)} selectionMode={selectionMode} onToggleFavorite={() => void toggleFavorite(entry.card.item.id)} onOpen={(event) => openCard(entry.card, event)} onContextMenu={(event) => openCardMenu(event, entry.card)} />
                         ) : (
                           <LibraryCollectionCard
-                            poster={view === 'poster' && !expanded}
                             collection={entry}
                             expanded={expanded}
                             onToggle={() => toggleCollection(entry.id)}
@@ -1065,7 +1045,6 @@ function LibraryPageView() {
 export const LibraryPage = React.memo(LibraryPageView)
 
 function LibraryCollectionCard({
-  poster,
   collection,
   expanded,
   onToggle,
@@ -1079,7 +1058,6 @@ function LibraryCollectionCard({
   expandLabel,
   collapseLabel
 }: {
-  poster: boolean
   collection: Extract<LibraryDisplayEntry, { type: 'collection' }>
   expanded: boolean
   onToggle: () => void
@@ -1109,7 +1087,7 @@ function LibraryCollectionCard({
           <span className="library-collection-art">
             {previewCards.map((card, index) => (
               <span className="library-collection-preview" key={card.item.id} style={{ '--preview-index': index } as React.CSSProperties}>
-                {card.kind === 'audio' ? <AudioArtwork artwork={card.artwork} seed={card.item.id} thumbnail /> : <VideoThumbnail card={card} poster={poster} />}
+                {card.kind === 'audio' ? <AudioArtwork seed={card.item.id} /> : <VideoThumbnail card={card} />}
                 {card.kind === 'video' && <CoverGenerationIndicator mediaId={card.item.id} compact />}
               </span>
             ))}
@@ -1132,18 +1110,16 @@ function LibraryCollectionCard({
   )
 }
 
-function VideoThumbnail({ card, poster }: { card: LibraryCardData; poster: boolean }) {
-  const art = useVideoArtwork(card.item, 220)
-  const preferred = poster ? art.poster : art.fanart
-  const [failed, setFailed] = useState<string[]>([])
-  const src = preferred && !failed.includes(preferred) ? preferred : card.artwork
-  return src && !failed.includes(src)
-    ? <ThumbnailImage src={src} alt="" loading="lazy" decoding="async" fetchPriority="low" onDecodeError={() => setFailed(previous => [...previous, src])} />
+function VideoThumbnail({ card }: { card: LibraryCardData }) {
+  // Grid, list and poster layouts all reuse the existing media cover.
+  const src = card.artwork
+  const [failed, setFailed] = useState<string | null>(null)
+  return src && src !== failed
+    ? <ThumbnailImage src={src} alt="" loading="lazy" decoding="async" fetchPriority="low" onDecodeError={() => setFailed(src)} />
     : <span className="media-artwork-fallback compact"><Icon name="video" size={31} /></span>
 }
 
-function LibraryFileCard({ poster, card, current, selected, selectionMode, onToggleFavorite, onOpen, onContextMenu }: {
-  poster: boolean
+function LibraryFileCard({ card, current, selected, selectionMode, onToggleFavorite, onOpen, onContextMenu }: {
   card: LibraryCardData
   current: boolean
   selected: boolean
@@ -1162,7 +1138,7 @@ function LibraryFileCard({ poster, card, current, selected, selectionMode, onTog
     <div className={`library-file-card ${card.kind} ${selected ? 'selected' : ''} ${current ? 'is-current' : ''} ${!card.item.sourceAvailable ? 'is-unavailable' : ''}`} data-media-id={card.item.id} onContextMenu={onContextMenu}>
       <button type="button" className="library-file-open" onClick={onOpen} aria-label={`${selectionMode ? t('selectItem') : t('play')}: ${card.title}`} aria-current={current ? 'true' : undefined} aria-pressed={selectionMode ? selected : undefined}>
         <span className={`library-file-art ${card.kind === 'audio' ? 'audio-art' : ''}`}>
-          {card.kind === 'audio' ? <AudioArtwork artwork={card.artwork} seed={card.item.id} thumbnail /> : <VideoThumbnail card={card} poster={poster} />}
+          {card.kind === 'audio' ? <AudioArtwork seed={card.item.id} /> : <VideoThumbnail card={card} />}
           {card.kind === 'video' && <CoverGenerationIndicator mediaId={card.item.id} />}
           {!selectionMode && card.item.sourceAvailable && <span className="library-card-play"><Icon name="play" size={23} /></span>}
           {card.overlayDuration && <span className="library-file-duration">{card.overlayDuration}</span>}

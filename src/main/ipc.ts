@@ -1,14 +1,12 @@
 import { ipcMain, BrowserWindow, dialog } from 'electron'
 import path from 'node:path'
 import { I, E } from '../shared/channels'
-import { isBlurayDriveMedia, isNetworkBlurayMedia, type SessionState, type PlayRequest, type PlayPlan, type MediaItem, type MediaTrackCatalog } from '../shared/types'
+import { isBlurayDriveMedia, isNetworkBlurayMedia, type SessionState, type PlayRequest, type PlayPlan, type MediaItem } from '../shared/types'
 import { LibraryRepository } from './library/repository'
 import { LibraryController } from './library/controller'
-import { PlaylistController } from './playback/queue'
 import { PlaybackLaunchPlanner, type PlannerDeps } from './playback/planner'
 import { RemoteSourceManager } from './remote/manager'
 import { MediaProbeService } from './media/probe'
-import { openPreviewInput } from './media/previewInput'
 import { SettingsStore } from './system/settings'
 import { Logger } from './system/diagnostics'
 import { prepareRemoteBluray, type DiscPlaybackPlan } from './playback/remoteBluray'
@@ -40,7 +38,6 @@ export class PlaybackIpc {
     private deps: {
       repo: LibraryRepository
       library: LibraryController
-      playlists: PlaylistController
       planner: PlaybackLaunchPlanner
       remote: RemoteSourceManager
       streamProxy: RemoteStreamProxy
@@ -155,23 +152,7 @@ export class PlaybackIpc {
 
     ipcMain.handle(I.mediaAudioFeatures, (_e, mediaId: number) => this.deps.probe.getAudioFeatures(mediaId))
     ipcMain.handle(I.mediaPlaybackDuration, (_e, mediaId: number) => this.deps.probe.getPlaybackDuration(mediaId))
-    ipcMain.handle(I.mediaTracks, async (_e, mediaId: number, detailsOnly?: boolean) => {
-      const item = this.deps.repo.findById(mediaId)
-      if (detailsOnly !== true || !item || item.protocol === 'local') return this.deps.probe.getTracks(mediaId)
-      // The information page must not silently read an entire remote file for tags.
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), 45000)
-      let input: Awaited<ReturnType<typeof openPreviewInput>> | null = null
-      try {
-        input = await openPreviewInput(this.deps.remote, item, controller.signal)
-        return await this.deps.probe.getTracks(mediaId, input.url)
-      } catch {
-        return { video: [], audio: [], subtitles: [], chapters: [], width: 0, height: 0, fps: 0 } satisfies MediaTrackCatalog
-      } finally {
-        clearTimeout(timer)
-        input?.close()
-      }
-    })
+    ipcMain.handle(I.mediaTracks, (_e, mediaId: number) => this.deps.probe.getTracks(mediaId))
     ipcMain.handle(I.mediaChapters, (_e, mediaId: number) => this.deps.probe.getChapters(mediaId))
 
     ipcMain.handle(I.dialogsOpenMedia, async (e) => {

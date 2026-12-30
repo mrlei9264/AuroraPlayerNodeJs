@@ -22,7 +22,7 @@
 }
 :root[data-color-theme='classic'] .shell.home-shell,
 :root[data-color-theme='classic'] .shell.home-shell .main,
-:root[data-color-theme='classic'] :is(.home-page, .network-page.network-v2, .settings-page, .media-details-page) { background: transparent; }
+:root[data-color-theme='classic'] :is(.home-page, .network-page.network-v2, .settings-page) { background: transparent; }
 :root[data-color-theme='classic'] .library-page.library-workspace {
   --library-bg: transparent;
   --library-panel: var(--tahoe-panel-fill);
@@ -45,7 +45,7 @@
   .settings-category-panel, .settings-detail-panel,
   .network-protocol-rail, .network-config-form-v2,
   .network-download-shell, .network-links-panel,
-  .network-config-panel, .media-details-panel, .playlist-hero
+  .network-config-panel
 ) {
   background: var(--tahoe-glass);
   border-color: var(--tahoe-edge);
@@ -90,7 +90,7 @@
 }
 :root[data-color-theme='classic'] .library-workspace .library-view-toggle button.active,
 :root[data-color-theme='classic'] .library-workspace .library-action.primary,
-:root[data-color-theme='classic'] :is(.settings-button-primary, .btn-primary, .network-primary-action, .network-save-button-v2, .network-save-button, .network-add-fab, .media-details-play) {
+:root[data-color-theme='classic'] :is(.settings-button-primary, .btn-primary, .network-primary-action, .network-save-button-v2, .network-save-button, .network-add-fab) {
   color: var(--bg0);
   background: var(--accent-gradient);
   border-color: color-mix(in srgb, var(--accent-end) 60%, transparent);
@@ -104,12 +104,7 @@
 :root[data-color-theme='classic'] .settings-segmented button.active { color: var(--fg0); background: var(--tahoe-glass-control); }
 .settings-font-select-trigger:disabled { opacity: .55; cursor: not-allowed; }
 
-/* Complete the previously missed detail badges, menus and legacy backdrops. */
-:root[data-color-theme='classic'] .media-details-page { --library-text: var(--fg0); --library-muted: var(--fg2); --library-dim: var(--fg3); --library-bg: transparent; }
-:root[data-color-theme='classic'] :is(.media-details-kicker span, .media-details-badges span, .media-details-spec, .media-details-track-group span, .media-details-locate) { color: var(--fg1); background: var(--tahoe-panel-fill); border-color: var(--tahoe-edge-soft); }
-:root[data-color-theme='classic'] .media-details-file-grid button:not(:disabled) { color: var(--accent); }
-:root[data-color-theme='classic'] .media-details-backdrop { opacity: .22; }
-:root[data-color-theme='classic'] .media-details-art { border-color: var(--tahoe-edge-soft); }
+/* Shared dialog overlays, menus and legacy backdrops. */
 :root[data-color-theme='classic'] .dialog-overlay { background: var(--overlay); backdrop-filter: blur(5px) saturate(110%); }
 :root[data-color-theme='classic'] :is(
   .theme-settings-popover, .floating-menu-layer.library-popover, .settings-font-menu,

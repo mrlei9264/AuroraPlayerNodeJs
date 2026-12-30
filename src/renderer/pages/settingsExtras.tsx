@@ -99,7 +99,7 @@ function Storage({zh,change}:{zh:boolean;change:Change}) {
   const [stats,setStats]=useState<Stats>()
   const [busy,setBusy]=useState(false)
   const run=async(action:'inspect'|'clear'|'trim',source?:number)=>{
-    if (action==='clear' && !await confirm(zh?'清空预览缓存？':'Clear previews?',zh?'保留原文件和正在使用的封面。':'Original files and current covers will be kept.',{danger:true})) return
+    if (action==='clear' && !await confirm(zh?'清空旧版预览缓存？':'Clear legacy previews?',zh?'保留原文件和正在使用的封面。':'Original files and current covers will be kept.',{danger:true})) return
     setBusy(true)
     try {
       const result=await p<Stats>(I.cacheManage,action,source)
@@ -108,13 +108,13 @@ function Storage({zh,change}:{zh:boolean;change:Change}) {
     } catch(error){toast('error',String(error))} finally {setBusy(false)}
   }
   useEffect(()=>{void run('inspect')},[])
-  const clear=(id?:number)=><button className="settings-button" disabled={busy} onClick={()=>void run('clear',id)}>{zh?'清空预览':'Clear previews'}</button>
+  const clear=(id?:number)=><button className="settings-button" disabled={busy} onClick={()=>void run('clear',id)}>{zh?'清空旧预览':'Clear legacy previews'}</button>
   return <div className="settings-rows">
-    <SettingRow label={zh?'预览缓存上限':'Preview cache limit'} hint={zh?'每 30 分钟清理超限或超过 60 天的预览':'Trimmed every 30 minutes or after 60 days'}>
+    <SettingRow label={zh?'旧版预览缓存上限':'Legacy preview cache limit'} hint={zh?'用于清理此前版本生成的预览；新版不再生成拼接图':'Manages existing previews from previous versions; no new contact sheets are generated'}>
       <SettingsSelect label={zh?'容量':'Capacity'} value={String(settings.previewLimitMB)} options={numeric([128,256,512,1024,2048],'MB')} onChange={v=>change({previewLimitMB:Number(v)})}/>
     </SettingRow>
     {stats && <>
-      <SettingRow label={(zh?'预览 ':'Previews ')+size(stats.previews)} hint={(zh?'封面 ':'Covers ')+size(stats.covers)}>{clear()}</SettingRow>
+      <SettingRow label={(zh?'旧版预览 ':'Legacy previews ')+size(stats.previews)} hint={(zh?'封面 ':'Covers ')+size(stats.covers)}>{clear()}</SettingRow>
       {Object.entries(stats.sources).map(([id,n])=><SettingRow key={id} label={sources.find(s=>s.id===Number(id))?.name || (zh?'本地及其他':'Local and other')} hint={size(n)}>{clear(Number(id))}</SettingRow>)}
     </>}
     <div className="tool-line">

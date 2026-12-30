@@ -54,6 +54,7 @@ function migrate(db: DatabaseSync): void {
       position INTEGER PRIMARY KEY,
       media_id INTEGER NOT NULL
     );
+    -- Legacy playlist tables are retained for existing databases and backup round-trips only.
     CREATE TABLE IF NOT EXISTS playlists (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,

@@ -7,7 +7,6 @@ import { useRuntime } from '../core/runtime'
 import { useSystemReducedMotion } from '../core/systemMotion'
 import { useVisualQuality } from '../core/visualQuality'
 import { useArtworkTint } from '../shared/artworkTint'
-import { useVideoArtwork } from '../shared/videoArtwork'
 
 function IslandWave({ audioPlayer }: { audioPlayer: boolean }) {
   const { engine, settings } = useRuntime('engine', 'settings')
@@ -92,8 +91,7 @@ export function IslandPlayback({ expanded, onToggle, children }: React.PropsWith
   const audio = (preparingPlayback?.kind ?? session.kind) === 'audio'
   const title = useMemo(() => preparingPlayback?.title || (item && displayMediaTitle(item.title, item.fileName)) || t('unknown'),
     [preparingPlayback, item, t])
-  const { poster } = useVideoArtwork(item)
-  const artwork = poster || (item?.coverPath ? coverUrl(item.coverPath) : null)
+  const artwork = item?.coverPath ? coverUrl(item.coverPath) : null
   const tint = useArtworkTint(artwork)
   const failed = !preparingPlayback && session.phase === 'error'
   const ready = !preparingPlayback && session.loaded && !failed

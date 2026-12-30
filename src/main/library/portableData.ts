@@ -14,6 +14,7 @@ const downloadFields = {
   bytes_total: 'integer', bytes_done: 'integer', speed_bps: 'integer', status: 'text', error: 'text?', created_at: 'integer',
   thread_count: 'integer', speed_limit_mbps: 'number', segments_json: 'text'
 } as const
+// Preserve older playlist data in backups without loading it into the live renderer.
 const playlistFields = { id: 'id', name: 'text', created_at: 'integer' } as const
 const entryFields = { playlist_id: 'id', media_id: 'id', position: 'integer' } as const
 const queueFields = { media_id: 'id', position: 'integer' } as const

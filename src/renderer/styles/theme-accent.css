@@ -84,7 +84,3 @@
 :root[data-accent-theme] .cinematic-network-speed { color: color-mix(in srgb, var(--accent-end) 72%, var(--fg0)); }
 :root[data-accent-theme] .cinematic-player .vp-big-buffer .ring { border-top-color: var(--accent-end); }
 :root[data-accent-theme] .cinematic-player .vp-center-hint { color: var(--accent-end); border-color: color-mix(in srgb, var(--accent) 28%, transparent); background: color-mix(in srgb, var(--surface) 78%, transparent); }
-
-/* Playlist detail keeps its media artwork intact but uses the selected surface and accent. */
-:root[data-accent-theme] .playlist-hero { border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); background: color-mix(in srgb, var(--surface) 78%, transparent); }
-:root[data-accent-theme] .playlist-hero h1 { color: var(--fg0); }

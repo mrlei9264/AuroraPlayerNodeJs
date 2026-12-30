@@ -1,10 +1,3 @@
-export interface MediaArtwork {
-  poster: string | null
-  fanart: string | null
-  custom: boolean
-  revision: number
-}
-
 export interface MediaItem {
   id: number
   url: string
@@ -79,23 +72,6 @@ export function displayMediaTitle(title: string, fileName: string): string {
     .replace(/^[\s[\](){}-]+|[\s[\](){}-]+$/g, '')
     .trim()
   return display || tagged || rawFileName
-}
-
-export interface QueueEntry {
-  position: number
-  mediaId: number
-  title: string
-  artist: string
-  duration: number
-  isAudio: boolean
-  isImage: boolean
-}
-
-export interface Playlist {
-  id: number
-  name: string
-  createdAt: number
-  entries: QueueEntry[]
 }
 
 export interface ManagedFolder {
@@ -204,7 +180,6 @@ export interface TrackInfo {
 export interface MediaTrackCatalog {
   duration?: number
   bitrate?: number
-  music?: AudioMetadata
   video: TrackInfo[]
   audio: TrackInfo[]
   subtitles: TrackInfo[]
@@ -222,36 +197,6 @@ export interface MediaTrackCatalog {
   hdrType?: string
 }
 
-export interface AudioMetadata {
-  title: string
-  artist: string
-  album: string
-  albumArtist: string
-  composer: string
-  genre: string
-  date: string
-  track: string
-  disc: string
-  publisher: string
-  copyright: string
-  comment: string
-}
-
-export interface VideoPreviewFrame {
-  time: number
-  path: string
-}
-
-export interface VideoPreviewResult {
-  mediaId: number
-  requestId: string
-  status: 'generating' | 'ready' | 'needs-download' | 'error' | 'cancelled'
-  frames: VideoPreviewFrame[]
-  imagePath?: string
-  error?: 'tool-missing' | 'read-limit' | 'range-unsupported'
-  total: number
-}
-
 export interface MediaAudioFeatures {
   atmos: boolean
   codec: string
@@ -261,19 +206,6 @@ export interface MediaAudioFeatures {
   sampleRate: number
   bitDepth: number
   bitrate: number
-}
-
-export interface MediaInfoData {
-  duration: number
-  width: number
-  height: number
-  bitrate: number
-  fps: number
-  hdr: boolean
-  videoTracks: TrackInfo[]
-  audioTracks: TrackInfo[]
-  subtitleTracks: TrackInfo[]
-  chapters: Chapter[]
 }
 
 export type SessionPhase = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'error'
@@ -407,7 +339,6 @@ export type Section =
   | 'onlineMusic'
   | 'videos'
   | 'music'
-  | 'playlists'
   | 'remote'
   | 'downloads'
   | 'settings'
@@ -415,10 +346,7 @@ export type Section =
   | 'player'
 
 export interface NavState {
-  detailsOrigin?: 'home'
   section: Section
-  mediaId?: number
-  playlistId?: number
   remoteTab?: 'sources' | 'config' | 'browser' | 'downloads'
   sourceId?: number
   remoteProtocol?: Exclude<RemoteProtocol, 'ftps'>

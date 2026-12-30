@@ -68,7 +68,7 @@ export function NavigationDock() {
       <nav className="aurora-nav liquid-surface" aria-label={t('navigation')}>
         <LiquidGlass />
         {NAV_SECTIONS.map(({ section, icon, key }) => {
-          const active = nav.section === section || (section === 'library' && nav.section === 'playlists')
+          const active = nav.section === section
           const label = t(section === 'library' ? 'libraryTitle' : section === 'remote' ? 'networkMedia' : key)
           return (
             <button

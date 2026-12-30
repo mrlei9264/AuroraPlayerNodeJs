@@ -159,10 +159,6 @@
   background: rgb(4 4 12 / .35);
 }
 
-.media-details-sheet-dialog:has(> .liquid-pane-optics[data-liquid-ready])::backdrop {
-  background: rgb(0 0 0 / .44);
-}
-
 #root .network-browser-v2 .network-source-tree {
   --liquid-pane-tint: color-mix(in srgb, var(--bg0) 40%, transparent);
 }
@@ -305,7 +301,7 @@ html.reduce-transparency #root .liquid-surface {
   background: var(--prism-solid-control);
   box-shadow: none !important;
 }
-#root .aurora-frame[data-quality='saver'] :is(.liquid-surface, .dialog-overlay, .dialog, .ctx-menu, .hud-panel, .cinematic-menu, .settings-detail-panel, .media-details-panel, .floating-menu-layer, .library-playback-badge, .library-file-duration, .library-audio-mark, .network-browser-shell, .network-source-tree) {
+#root .aurora-frame[data-quality='saver'] :is(.liquid-surface, .dialog-overlay, .dialog, .ctx-menu, .hud-panel, .cinematic-menu, .settings-detail-panel, .floating-menu-layer, .library-playback-badge, .library-file-duration, .library-audio-mark, .network-browser-shell, .network-source-tree) {
   backdrop-filter: none !important;
 }
 #root .aurora-frame[data-quality='saver'] :is(.artwork-scene, .prism-home-canvas > img, .prism-audio-cover) {

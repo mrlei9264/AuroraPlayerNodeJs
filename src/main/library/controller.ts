@@ -45,10 +45,6 @@ export class LibraryController {
     ipcMain.handle(I.libraryFavoriteMany, (_e, ids: number[], favorite: boolean) => this.setFavorites(ids, favorite))
     ipcMain.handle(I.libraryRelocate, (_e, id: number, newUrl: string) => this.relocate(id, newUrl))
     ipcMain.handle(I.libraryAutoMatch, () => this.autoMatchMissing())
-    ipcMain.handle(I.libraryUpdateMeta, (_e, id: number, fields: Partial<Pick<MediaItem, 'title' | 'artist' | 'album'>>) => {
-      this.repo.updateFields(id, fields)
-      this.publishItems([id])
-    })
   }
 
   async addPaths(paths: string[]): Promise<number> {

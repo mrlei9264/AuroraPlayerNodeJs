@@ -31,7 +31,7 @@
     "delta:apply": "node scripts/tool.mjs delta apply",
     "release": "node scripts/tool.mjs release prepare",
     "release:publish": "node scripts/tool.mjs release publish",
-    "test": "node --test scripts/regression.test.mjs"
+    "test": "node --test scripts/regression.test.mjs scripts/settings-style-regression.test.mjs"
   },
   "dependencies": {
     "@emotion/is-prop-valid": "^1.4.0",

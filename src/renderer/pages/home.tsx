@@ -1,6 +1,5 @@
 import { useSystemReducedMotion } from '../core/systemMotion'
 import { useVisualQuality } from '../core/visualQuality'
-import { useVideoArtwork } from '../shared/videoArtwork'
 import { useArtworkTint } from '../shared/artworkTint'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { p, useRuntime } from '../core/runtime'
@@ -30,13 +29,11 @@ export function HomePage() {
     return current ?? resumable ?? available[0] ?? recent.find((item) => item.sourceAvailable)
   }, [history, media, recent, resumeEnabled, session.mediaId])
 
-  const { fanart } = useVideoArtwork(featured)
-  const [badBackdrop, setBadBackdrop] = useState('')
-  const artwork = fanart && badBackdrop !== fanart ? fanart : featured?.coverPath ? coverUrl(featured.coverPath) : null
+  // Use the cover already recorded in the media library; never discover sidecar artwork.
+  const artwork = featured?.coverPath ? coverUrl(featured.coverPath) : null
   const tint = useArtworkTint(artwork)
-  const openDetails = (item: MediaItem) => navigate({ section: 'library', mediaId: item.id, detailsOrigin: 'home' })
   const activate = (item: MediaItem) => {
-    if (!item.sourceAvailable) openDetails(item)
+    if (!item.sourceAvailable) navigate({ section: 'library' })
     else if (!session.idle && session.loaded && session.mediaId === item.id) navigate({ section: 'player' })
     else void play([item.id], 0)
   }
@@ -44,11 +41,11 @@ export function HomePage() {
   return (
     <main ref={sceneRef} className="home-page prism-home artwork-scene" style={tint.style} data-liquid-scene="">
       <div ref={contentRef} className="prism-home-canvas" aria-hidden="true">
-        {artwork && <img key={artwork} crossOrigin="anonymous" onLoad={tint.onLoad} src={artwork} alt="" draggable={false} onError={(e) => { e.currentTarget.hidden = true; if (artwork === fanart) setBadBackdrop(fanart) }} />}
+        {artwork && <img key={artwork} crossOrigin="anonymous" onLoad={tint.onLoad} src={artwork} alt="" draggable={false} onError={(e) => { e.currentTarget.hidden = true }} />}
       </div>
       {featured && !featured.isAudio && <CoverGenerationIndicator mediaId={featured.id} />}
       {featured ? (
-        <HeroMediaPanel key={featured.id} item={featured} onPlay={() => activate(featured)} onDetails={() => openDetails(featured)} />
+        <HeroMediaPanel key={featured.id} item={featured} onPlay={() => activate(featured)} />
       ) : media.length > 0 ? (
         <section className="prism-home-feature" aria-labelledby="home-unavailable-title">
           <h1 id="home-unavailable-title">{t('libraryUnavailable')}</h1>
@@ -141,7 +138,7 @@ function RecentMedia({ history, recent, featuredId, onActivate }: {
   )
 }
 
-function HeroMediaPanel({ item, onPlay, onDetails }: { item: MediaItem; onPlay: () => void; onDetails: () => void }) {
+function HeroMediaPanel({ item, onPlay }: { item: MediaItem; onPlay: () => void }) {
   const { t, settings, session } = useRuntime('t', 'settings', 'session')
   const title = displayMediaTitle(item.title, item.fileName)
   const active = !session.idle && session.loaded && session.mediaId === item.id
@@ -167,9 +164,6 @@ function HeroMediaPanel({ item, onPlay, onDetails }: { item: MediaItem; onPlay: 
       <div className="home-actions">
         <button type="button" className="home-primary" onClick={onPlay}>
           <Icon name={active ? 'fullscreen' : 'play'} size={20} />{action}
-        </button>
-        <button type="button" className="liquid-surface" onClick={onDetails}>
-          <LiquidGlass /><Icon name="info" size={19} />{t('mediaInfo')}
         </button>
       </div>
     </section>
@@ -230,7 +224,7 @@ function CinemaCard({ item, onActivate, featured }: { item: MediaItem; onActivat
             : <MediaArtworkFallback kind="video" compact />}
         {!item.isAudio && <CoverGenerationIndicator mediaId={item.id} compact />}
         {(!item.sourceAvailable || duration > 0) && <span className="cinema-card-time">{item.sourceAvailable ? formatTime(duration) : t('libraryUnavailable')}</span>}
-        <div className="cinema-card-play"><Icon name={!item.sourceAvailable ? 'info' : active ? 'fullscreen' : 'play'} size={20} /></div>
+        <div className="cinema-card-play"><Icon name={!item.sourceAvailable ? 'library' : active ? 'fullscreen' : 'play'} size={20} /></div>
         {progress > 0 && <div className="cinema-card-track" aria-hidden="true"><i style={{ width: `${progress}%` }} /></div>}
       </div>
       <span className="cinema-card-title">{title}</span>

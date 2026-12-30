@@ -24,12 +24,10 @@
    mask draws only the edge, so light never covers labels or intercepts clicks.
    https://developer.mozilla.org/en-US/docs/Web/CSS/mask-composite */
 :root[data-color-theme='classic'] :is(
-  .network-config-form-v2, .network-protocol-rail,
-  .media-details-panel
+  .network-config-form-v2, .network-protocol-rail
 ) { position: relative; }
 :root[data-color-theme='classic'] :is(
-  .network-config-form-v2, .network-protocol-rail,
-  .media-details-panel
+  .network-config-form-v2, .network-protocol-rail
 )::before {
   content: '';
   display: block;
@@ -44,7 +42,7 @@
   z-index: 2;
 }
 :root[data-color-theme='classic'] :is(
-  .network-config-form-v2, .network-protocol-rail, .media-details-panel,
+  .network-config-form-v2, .network-protocol-rail,
   .audio-transport-controls
 ) { box-shadow: var(--tahoe-edge-light), var(--tahoe-grounding) !important; }
 
@@ -52,7 +50,7 @@
   :root[data-color-theme='classic']:not(.reduce-motion) .audio-play-control:active { translate: 0 1px; }
 }
 
-:root[data-color-theme='classic'] :is(.network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { opacity: .28; }
+:root[data-color-theme='classic'] :is(.network-config-form-v2, .network-protocol-rail)::before { opacity: .28; }
 :root[data-color-theme='classic'] .settings-segmented { background: color-mix(in srgb, var(--bg0) 60%, transparent); }
 :root[data-color-theme='classic'] :is(input, select, textarea) { color: var(--fg0); }
 :root[data-color-theme='classic'] input::placeholder { color: var(--fg3); opacity: 1; }
@@ -79,5 +77,5 @@
   }
 }
 @supports not (mask-composite: exclude) {
-  :root[data-color-theme='classic'] :is(.network-config-form-v2, .network-protocol-rail, .media-details-panel)::before { display: none; }
+  :root[data-color-theme='classic'] :is(.network-config-form-v2, .network-protocol-rail)::before { display: none; }
 }

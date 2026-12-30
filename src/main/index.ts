@@ -1,7 +1,5 @@
-import crypto from 'node:crypto'
-import { registerMediaArtwork } from './media/artwork'
 import { mediaAvailable } from './library/availability'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeImage } from 'electron'
 import type { MpvMain } from 'electron-mpv-video/main'
 import fs from 'fs'
 import path from 'path'
@@ -13,7 +11,6 @@ import { openDatabase } from './library/db'
 import { LibraryRepository } from './library/repository'
 import { LibraryController } from './library/controller'
 import { ManagedFolderController } from './library/managedFolders'
-import { PlaylistController } from './playback/queue'
 import { PlaybackLaunchPlanner } from './playback/planner'
 import { blurayDevicePath } from './playback/bluray'
 import { prepareRemoteBluray } from './playback/remoteBluray'
@@ -60,7 +57,6 @@ let logger: Logger
 let repo: LibraryRepository
 let library: LibraryController
 let folders: ManagedFolderController
-let playlistsCtrl: PlaylistController
 let planner: PlaybackLaunchPlanner
 let remote: RemoteSourceManager
 let proxy: RemoteStreamProxy
@@ -295,13 +291,10 @@ async function bootstrap(): Promise<void> {
       probe.forgetMedia(item.id)
       probe.removeTemporaryCover(item.coverPath)
     }
-    playlistsCtrl?.mediaRemovedFromLibrary()
   }, () => undefined, (item) => {
     probe.forgetMedia(item.id)
   }, (item) => mediaAvailable(item, remote))
   library.init()
-  playlistsCtrl = new PlaylistController(repo, logger, broadcast)
-  playlistsCtrl.init()
   folders = new ManagedFolderController(repo, logger, broadcast)
   folders.init(!fs.existsSync(dataPaths.migrationPreferencesFile))
 
@@ -360,7 +353,6 @@ async function bootstrap(): Promise<void> {
   playbackIpc = new PlaybackIpc({
     repo,
     library,
-    playlists: playlistsCtrl,
     planner,
     remote,
     streamProxy: proxy,
@@ -375,22 +367,6 @@ async function bootstrap(): Promise<void> {
   })
   setBackgroundsDir(dataPaths.backgrounds)
   playbackIpc.init()
-  registerMediaArtwork(repo, dataPaths.root)
-  ipcMain.handle(I.libraryPickCover, async (_, id: number) => {
-    if (!mainWindow || !Number.isSafeInteger(id) || !repo.findById(id)) return false
-    const picked = await dialog.showOpenDialog(mainWindow, {
-      properties: ['openFile'], filters: [{ name: 'Cover', extensions: ['jpg', 'jpeg', 'png', 'webp'] }]
-    })
-    if (picked.canceled || !picked.filePaths.length) return false
-    const image = nativeImage.createFromPath(picked.filePaths[0])
-    if (image.isEmpty()) throw new Error('Invalid cover')
-    const file = path.join(dataPaths.covers, id + '-' + crypto.randomUUID() + '.jpg')
-    const small = image.getSize().width > 1400 ? image.resize({ width: 1400 }) : image
-    await fs.promises.writeFile(file, small.toJPEG(90), { flag: 'wx' })
-    repo.updateFields(id, { coverPath: file })
-    library.publishItems([id])
-    return true
-  })
 
   downloads = new DownloadManager(remote, logger, broadcast, dataPaths.downloads, db, (file) => {
     const item = repo.findByUrl(file)
@@ -404,8 +380,8 @@ async function bootstrap(): Promise<void> {
     db, notifications, dataPaths,
     flushPlayback: (window) => playbackIpc?.flushPlaybackBeforeClose(window) ?? Promise.resolve()
   })
-  new VideoPreviewService(repo, remote, logger, path.join(dataPaths.temp, 'video-previews'),
-    (item) => downloads.completedFile(item.sourceId, item.remotePath), broadcast, () => settingsStore.get('previewLimitMB')).init()
+  new VideoPreviewService(repo, logger, path.join(dataPaths.temp, 'video-previews'),
+    (item) => downloads.completedFile(item.sourceId, item.remotePath), () => settingsStore.get('previewLimitMB')).init()
 
   registerWindowIpc()
   stopOnlineMusic = registerOnlineMusic(() => mainWindow, mpvMain, db)

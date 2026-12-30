@@ -7,7 +7,7 @@
   font-weight: 660;
 }
 
-#root .prism-shell :is(.page, .route-stage > .col, .network-config-v2, .network-download-page, .media-details-page) {
+#root .prism-shell :is(.page, .route-stage > .col, .network-config-v2, .network-download-page) {
   padding-bottom: var(--prism-dock-clearance);
 }
 
